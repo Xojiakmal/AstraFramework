@@ -1,7 +1,10 @@
 // Ilova testlari: so'rovlar tarmoqsiz yuboriladi, har testning yozuvlari bazadan o'chib ketadi.
 import astra/app
 import astra/auth
+import astra/mail
 import astra/migrate
+import astra/queue
+import astra/text
 import http
 import json
 import os
@@ -21,6 +24,7 @@ struct Client {
     headers: Map[str, str]
     _cookies: Map[str, str]
     _web: web.App[app.State]
+    _boss: queue.Boss
 }
 
 let _PASSED = -7919
@@ -38,12 +42,16 @@ fn run(build: fn(app.App) -> Result[app.App], cases: List[Case]) -> Result[void]
     let w = a.mount()?
     if migrate.drift(a.migrations, a.models()) { return err("modellar migratsiyalardan farq qiladi, avval `make:migration` ni bajaring") }
     migrate.up(a.db, a.url, a.migrations)?
+    var boss = a.boss()
+    boss.log = false
+    boss.skip = [mail.JOB]
     let only = args().get(0).or_else("")
     var good = 0
     var bad = 0
     for c in cases {
         if not c.name.contains(only) { continue }
-        let t = Client(db: a.db, headers: {}, _cookies: {}, _web: w)
+        a.cache.clear()?
+        let t = Client(db: a.db, headers: {}, _cookies: {}, _web: w, _boss: boss)
         let f = c._run
         // Test tranzaksiya ichida ishlaydi va har doim bekor qilinadi.
         let r: Result[int] = a.db.tx(fn(d: sql.Db, x: Client) -> Result[int] {
@@ -107,8 +115,31 @@ fn Client.page(self, url: str) -> Result[http.Response] { return self.request("G
 
 fn Client.form(self, url: str, data: Map[str, str]) -> Result[http.Response] {
     var parts: List[str] = []
-    for k, v in data { parts.push("{app.escape(k)}={app.escape(v)}") }
+    for k, v in data { parts.push("{text.escape(k)}={text.escape(v)}") }
     return self.request("POST", url, {"Accept": "text/html", "Content-Type": "application/x-www-form-urlencoded"}, parts.join("&"))
+}
+
+// Navbatdagi vaqti kelgan ishlarni bajaradi, sonini qaytaradi. Xatlar yuborilmaydi, ularni `mails` ko'rsatadi.
+fn Client.work(self, queue_name: str) -> Result[int] {
+    var b = self._boss
+    b.queues = [queue_name]
+    let out: Channel[Result[int]] = channel(1)
+    // Savepoint: ish ichidagi baza xatosi testning qolgan qismini buzmaydi.
+    let _ = self.db.tx(fn(d: sql.Db, b: queue.Boss) -> Result[void] {
+        out.send(queue.drain(b))
+        return ok()
+    }, b)
+    return out.recv().or_else(err("navbat bajarilmadi"))
+}
+
+struct Data { data: str }
+
+// Yuborish uchun navbatga qo'yilgan xatlar.
+fn Client.mails(self) -> Result[List[mail.Letter]] {
+    let rows: List[Data] = self.db.select("select data from astra_jobs where name = ? order by id", [mail.JOB])?
+    var out: List[mail.Letter] = []
+    for r in rows { out.push(json.decode(r.data)?) }
+    return ok(out)
 }
 
 // Javob qo'ygan cookie'lar bilan keyingi so'rovlar: `let t = t.keep(res)`.

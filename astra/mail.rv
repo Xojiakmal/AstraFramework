@@ -1,0 +1,213 @@
+// Xat yuborish: matn va HTML, ilovalar, navbat orqali.
+// Sozlamalar: MAIL_URL (`smtp://host:587`, `smtps://host:465` yoki `log`), MAIL_USER, MAIL_PASSWORD, MAIL_FROM, MAIL_TLS (`0` faqat ichki tarmoqda).
+import astra/check
+import astra/date
+import astra/env
+import astra/queue
+import astra/text
+import crypto
+import fs
+import json
+import smtp
+import sql
+
+// Navbatdagi ish nomi.
+let JOB = "astra.mail"
+
+// `data` base64 ko'rinishida.
+struct File { name: str, type: str, data: str }
+
+// Manzillar `ali@sayt.uz` yoki `Ali Valiyev <ali@sayt.uz>` ko'rinishida.
+struct Letter {
+    to: List[str]
+    subject: str
+    // Ikkalasi berilsa, dastur HTML'ni, u bo'lmasa matnni ko'rsatadi.
+    text: str
+    html: str
+    // Bo'sh bo'lsa, MAIL_FROM.
+    from: str
+    reply_to: str
+    cc: List[str]
+    // Yashirin nusxa: boshqa oluvchilar ko'rmaydi.
+    bcc: List[str]
+    files: List[File]
+    // Qayta yuborilganda ham o'zgarmaydi: bir xil xat ikki marta kelsa, pochta dasturi taniydi.
+    id: str
+}
+
+fn letter(to: str, subject: str) -> Letter {
+    return Letter(
+        to: [to],
+        subject: subject,
+        text: "",
+        html: "",
+        from: "",
+        reply_to: "",
+        cc: [],
+        bcc: [],
+        files: [],
+        id: ""
+    )
+}
+
+// Diskdagi fayl ilova sifatida: `m.files = [mail.file("hisob.pdf", "application/pdf")?]`.
+fn file(path: str, type: str) -> Result[File] {
+    let parts = path.split("/")
+    return ok(File(name: parts[parts.len - 1], type: type, data: fs.base64(path)?))
+}
+
+// Navbatga qo'yadi: uni `work` yuboradi, server ishlamasa, qayta uriniladi.
+fn send(db: sql.Db, m: Letter) -> Result[void] {
+    _check(m)?
+    var x = m
+    if x.id == "" { x.id = crypto.token() }
+    queue.push(db, JOB, x)?
+    return ok()
+}
+
+fn _check(m: Letter) -> Result[void] {
+    if m.to.len == 0 { return err("xat oluvchisi ko'rsatilmagan") }
+    if m.text == "" and m.html == "" { return err("xat bo'sh") }
+    for a in m.to + m.cc + m.bcc { _address(a)? }
+    for a in [m.from, m.reply_to] {
+        if a != "" { _address(a)? }
+    }
+    for f in m.files {
+        if not _clean(f.name) or not _clean(f.type) or not f.type.contains("/") or f.type.contains(";") { return err("ilova nomi yoki turi noto'g'ri: {f.name}") }
+    }
+    return if _clean(m.subject) { ok() } else { err("xat mavzusida qator almashishi bor") }
+}
+
+fn _clean(s: str) -> bool {
+    for i in 0..s.len {
+        if s.byte(i) < 32 or s.byte(i) == 127 { return false }
+    }
+    return true
+}
+
+struct Address { name: str, email: str }
+
+fn _address(s: str) -> Result[Address] {
+    var a = Address(name: "", email: s.trim())
+    if a.email.ends_with(">") {
+        match a.email.find("<") {
+            some(at) => a = Address(name: a.email.slice(0, at).trim(), email: a.email.slice(at + 1, a.email.len - 1))
+            none => {}
+        }
+    }
+    if check.email("", a.email).error != "" or not _clean(a.name) { return err("email manzili noto'g'ri: {s}") }
+    return ok(a)
+}
+
+fn _plain(s: str) -> bool {
+    for i in 0..s.len {
+        if s.byte(i) < 32 or s.byte(i) > 126 { return false }
+    }
+    return true
+}
+
+// Sarlavhadagi matn: lotin bo'lmagan harflar qisqa `=?UTF-8?B?...?=` bo'laklarga bo'linadi (RFC 2047).
+fn _words(s: str) -> str {
+    if _plain(s) and s.len <= 60 and not s.contains("=?") { return s }
+    var out: List[str] = []
+    var part = ""
+    for c in s.chars() {
+        if part.len + c.len > 36 {
+            out.push("=?UTF-8?B?{crypto.base64(part)}?=")
+            part = ""
+        }
+        part += c
+    }
+    out.push("=?UTF-8?B?{crypto.base64(part)}?=")
+    return out.join("\r\n ")
+}
+
+fn _shown(s: str) -> Result[str] {
+    let a = _address(s)?
+    if a.name == "" { return ok(a.email) }
+    let name = a.name.replace("\"", "")
+    return ok(if _plain(name) and name.len <= 60 { "\"{name.replace("\\", "")}\" <{a.email}>" } else { "{_words(name)}\r\n <{a.email}>" })
+}
+
+fn _all_shown(list: List[str]) -> Result[str] {
+    var out: List[str] = []
+    for s in list { out.push(_shown(s)?) }
+    return ok(out.join(",\r\n "))
+}
+
+fn _lines(data: str) -> str {
+    var out: List[str] = []
+    var i = 0
+    while i < data.len {
+        out.push(data.slice(i, min(i + 76, data.len)))
+        i += 76
+    }
+    return out.join("\r\n")
+}
+
+fn _part(type: str, extra: str, data: str) -> str { return "Content-Type: {type}\r\n{extra}Content-Transfer-Encoding: base64\r\n\r\n{_lines(data)}\r\n" }
+
+fn _multi(kind: str, parts: List[str]) -> str {
+    let edge = "astra-{crypto.token()}"
+    var out = "Content-Type: multipart/{kind}; boundary=\"{edge}\"\r\n\r\n"
+    for p in parts { out += "--{edge}\r\n{p}\r\n" }
+    return "{out}--{edge}--\r\n"
+}
+
+// Xatning to'liq matni (RFC 5322).
+fn build(m: Letter, from: str) -> Result[str] {
+    _check(m)?
+    let sender = _address(from)?
+    let week = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let now = date.now()
+    let d = date.of(now, 0)
+    var head = "Date: {week[d.weekday]}, {d.day} {months[d.month - 1]} {date.format(now, 0, "%Y %H:%M:%S")} +0000\r\n"
+    head += "From: {_shown(from)?}\r\nTo: {_all_shown(m.to)?}\r\n"
+    if m.cc.len > 0 { head += "Cc: {_all_shown(m.cc)?}\r\n" }
+    if m.reply_to != "" { head += "Reply-To: {_shown(m.reply_to)?}\r\n" }
+    let id = if m.id == "" { crypto.token() } else { m.id }
+    head += "Subject: {_words(m.subject)}\r\nMessage-ID: <{id}@{sender.email.split("@")[1]}>\r\nMIME-Version: 1.0\r\n"
+
+    var bodies: List[str] = []
+    if m.text != "" { bodies.push(_part("text/plain; charset=utf-8", "", crypto.base64(m.text.replace("\r\n", "\n").replace("\n", "\r\n")))) }
+    if m.html != "" { bodies.push(_part("text/html; charset=utf-8", "", crypto.base64(m.html))) }
+    var body = if bodies.len == 1 { bodies[0] } else { _multi("alternative", bodies) }
+    if m.files.len > 0 {
+        var parts = [body]
+        for f in m.files { parts.push(_part(f.type, "Content-Disposition: attachment; filename*=UTF-8''{text.escape(f.name).replace("/", "%2F")}\r\n", f.data)) }
+        body = _multi("mixed", parts)
+    }
+    return ok("{head}{body}")
+}
+
+struct Settings { url: str, user: str, password: str, from: str, tls: bool }
+
+fn settings(e: env.Env) -> Result[Settings] {
+    let url = e.get("MAIL_URL")?
+    return ok(Settings(
+        url: url,
+        user: e.get_or("MAIL_USER", ""),
+        password: e.get_or("MAIL_PASSWORD", ""),
+        from: if url == "log" { e.get_or("MAIL_FROM", "astra@localhost.local") } else { e.get("MAIL_FROM")? },
+        tls: e.get_or("MAIL_TLS", "1") != "0"
+    ))
+}
+
+// Shu zahoti yuboradi, navbatsiz. Server butunlay rad etsa (5xx), xato kodi `queue.STOP`.
+fn deliver(s: Settings, m: Letter) -> Result[void] {
+    let from = if m.from == "" { s.from } else { m.from }
+    let data = build(m, from)?
+    if s.url == "log" {
+        print("---- xat: {m.to.join(", ")} ----\nMavzu: {m.subject}\n{if m.text == "" { m.html } else { m.text }}\n----")
+        return ok()
+    }
+    var to: List[str] = []
+    for a in m.to + m.cc + m.bcc { to.push(_address(a)?.email) }
+    var server = smtp.server(s.url, s.user, s.password)
+    server.tls = s.tls
+    match server.send(_address(from)?.email, to, data) {
+        ok() => return ok()
+        err(e) => return if e.code >= 500 and e.code <= 599 { queue.give_up(e.message) } else { err(e) }
+    }
+}

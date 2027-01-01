@@ -1,0 +1,23 @@
+bajarildi: 60 60 qoldi: 0 0
+urinish 1 true true
+urinish 2 true true
+xato 3 tarmoq yo'q 3 {"a":[1,"o'zbek"]}
+bas 9 foydasi yo'q null
+tx 1 bekor null
+yoq 1 bunday ish yo'q: yoq null
+qaytdi 1 0 0 1
+o'chdi 0 3
+hali band 1
+ish 2 1
+ishchi bu ish ustida 2 marta to'xtab qolgan 1
+de tez 1
+de tez 2
+de oddiy
+qoldi 2
+true 0
+de drain
+1 1
+err(Error(message: "sir: bunday ish yo'q: sir"))
+err(Error(message: "ish yoki navbat nomi noto'g'ri"))
+err(Error(message: "ish yoki navbat nomi noto'g'ri"))
+err(Error(message: "urinishlar soni kamida 1 bo'lsin"))

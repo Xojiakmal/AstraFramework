@@ -1,0 +1,109 @@
+import astra/cache
+import astra/migrate
+import crypto
+import fs
+import json
+import os
+import sql
+
+struct P { a: int, b: List[str] }
+
+fn slow(c: cache.Cache, n: Channel[int], out: Channel[int]) {
+    let r = c.remember("sekin", 60, fn() -> Result[int] {
+        n.send(1)
+        os.sleep(0.2)
+        return ok(42)
+    })
+    out.send(r.or_else(-1))
+}
+
+fn add(c: cache.Cache, out: Channel[int]) {
+    for i in 0..100 {
+        // Har kalitni bir necha oqim bir vaqtda ochadi.
+        match c.add("parallel {i / 10}", 1, 60) {
+            ok(_) => {}
+            err(e) => print("add:", e.message)
+        }
+    }
+    out.send(1)
+}
+
+fn check(c: cache.Cache) -> Result[void] {
+    c.clear()?
+    let none1: Option[int] = c.get("yo'q")?
+    c.put("p", json.parse("\{\"a\":1,\"b\":[\"x\",\"'o\"]\}")?, 60)?
+    c.put("p", json.parse("\{\"a\":2,\"b\":[\"x\",\"'o\"]\}")?, 0)?
+    let p: Option[P] = c.get("p")?
+    // Turi o'zgargan yozuv yo'q hisoblanadi.
+    let wrong: Option[int] = c.get("p")?
+    print(none1, p, wrong)
+    c.put("bo'sh", "", 60)?
+    let blank: Option[str] = c.get("bo'sh")?
+    print(blank)
+    print(c.forget("p")?, c.forget("p")?)
+
+    print(c.add("n", 5, 60)?, c.add("n", -7, 60)?)
+    let n: Option[int] = c.get("n")?
+    c.put("n", 10, 60)?
+    print(n, c.add("n", 1, 60)?)
+
+    print(c.claim("qulf", "a", 60)?, c.claim("qulf", "b", 60)?)
+    c.put("tez", 1, 1)?
+    let long = "k".repeat(500)
+    c.put(long, 7, 60)?
+    c.put("{long}2", 8, 60)?
+    let l: Option[int] = c.get(long)?
+    // Katta-kichik harf va oxiridagi bo'sh joy farq qiladi.
+    c.put("Kalit", 1, 60)?
+    c.put("kalit", 2, 60)?
+    c.put("kalit ", 3, 60)?
+    let k1: Option[int] = c.get("Kalit")?
+    let k2: Option[int] = c.get("kalit")?
+    print(l, k1, k2)
+    os.sleep(2.1)
+    let gone: Option[int] = c.get("tez")?
+    print(gone, c.claim("tez", "x", 60)?)
+
+    let runs: Channel[int] = channel(100)
+    let out: Channel[int] = channel(100)
+    for _ in 0..8 { spawn slow(c, runs, out) }
+    var sum = 0
+    for _ in 0..8 { sum += out.recv().unwrap() }
+    runs.close()
+    var times = 0
+    while runs.recv().is_some() { times += 1 }
+    print(sum, times)
+    for _ in 0..4 { spawn add(c, out) }
+    for _ in 0..4 { let _ = out.recv() }
+    var total: List[int] = []
+    for i in 0..10 {
+        let n: Option[int] = c.get("parallel {i}")?
+        total.push(n.or_else(0))
+    }
+    print(total)
+
+    // Xato saqlanmaydi, qulf ham qolmaydi.
+    let bad: Result[int] = c.remember("x", 60, fn() -> Result[int] { return err("xato") })
+    let good: Result[int] = c.remember("x", 60, fn() -> Result[int] { return ok(1) })
+    print(bad, good)
+    c.clear()?
+    let after: Option[int] = c.get("n")?
+    print(after)
+    return ok()
+}
+
+fn main() -> Result[void] {
+    let url = os.env("SQL_URL").or_else("sqlite::memory:")
+    let db = sql.open(url)?
+    for t in ["astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache"] { db.exec("drop table if exists {t}", [])? }
+    let dir = "/tmp/astra-cache-{crypto.token()}"
+    fs.mkdir(dir)?
+    migrate.up(db, url, dir)?
+    check(cache.memory())?
+    print("baza")
+    check(cache.database(db))?
+    cache.clean(db)?
+    fs.remove(dir)?
+    db.close()
+    return ok()
+}

@@ -1,0 +1,336 @@
+// Navbat: bazaga yozilgan ishlarni `work` buyrug'i fonda bajaradi.
+// Har ish kamida bir marta bajariladi: ishchi o'rtada o'lsa, boshqasi qaytadan boshlaydi, shuning uchun takrorlansa ham zararsiz bo'lsin.
+import astra/cache
+import astra/date
+import astra/env
+import astra/again
+import crypto
+import json
+import os
+import sql
+import web
+
+// Band qilingan ish shuncha soniyadan keyin boshqa ishchiga o'tadi, tirik ishchi bu muddatni uzaytirib turadi.
+let _LEASE = 60
+
+// Qayta urinishdan foyda yo'qligini bildiruvchi kod.
+let STOP = -7901
+
+// Bajarilayotgan ish.
+struct Job {
+    id: int
+    name: str
+    // Nechanchi urinish, 1 dan.
+    tries: int
+    db: sql.Db
+    cache: cache.Cache
+    env: env.Env
+}
+
+struct Handler {
+    name: str
+    run: fn(Job, json.Json) -> Result[void]
+}
+
+struct New {
+    _name: str
+    _data: json.Json
+    _queue: str
+    _delay: int
+    _tries: int
+}
+
+// Navbatga qo'yadi. Ochiq tranzaksiyada chaqirilsa, ish u yakunlangandagina ko'rinadi, bekor bo'lsa, yo'qoladi.
+fn push(db: sql.Db, name: str, data: json.Json) -> Result[int] { return job(name, data).push(db) }
+
+// Sozlab qo'yish: `queue.job("hisobot", data).on("sekin").delay(60).tries(3).push(c.db)?`.
+fn job(name: str, data: json.Json) -> New { return New(_name: name, _data: data, _queue: "default", _delay: 0, _tries: 5) }
+
+fn New.on(self, queue: str) -> New {
+    var n = self
+    n._queue = queue
+    return n
+}
+
+// Shuncha soniyadan keyin.
+fn New.delay(self, seconds: int) -> New {
+    var n = self
+    n._delay = seconds
+    return n
+}
+
+// Jami urinishlar soni, boshida 5.
+fn New.tries(self, count: int) -> New {
+    var n = self
+    n._tries = count
+    return n
+}
+
+fn New.push(self, db: sql.Db) -> Result[int] {
+    if self._name == "" or self._queue == "" or self._queue.contains(",") { return err("ish yoki navbat nomi noto'g'ri") }
+    if self._tries < 1 { return err("urinishlar soni kamida 1 bo'lsin") }
+    return db.insert("insert into astra_jobs(queue, name, data, tries, most, at, worker) values(?, ?, ?, 0, ?, ?, '')", [self._queue, self._name, json.encode(self._data), self._tries, date.now() + max(self._delay, 0)])
+}
+
+// Handler shuni qaytarsa, ish qayta urinilmay, muvaffaqiyatsizlar ro'yxatiga o'tadi.
+fn give_up[T](text: str) -> Result[T] { return err(Error(message: text, code: STOP)) }
+
+// ---- Ishchi ----
+
+struct Boss {
+    db: sql.Db
+    cache: cache.Cache
+    env: env.Env
+    handlers: List[Handler]
+    // Tartib bilan: oldingisi bo'shamaguncha keyingisiga o'tilmaydi.
+    queues: List[str]
+    threads: int
+    // Navbat bo'shaganda tugaydi.
+    once: bool
+    log: bool
+    // Bu nomdagi ishlarga tegilmaydi.
+    skip: List[str]
+}
+
+struct Spot { id: int, at: int, tries: int }
+
+struct Row {
+    id: int
+    queue: str
+    name: str
+    data: str
+    tries: int
+    most: int
+}
+
+// Bitta ishni band qiladi. Navbat o'qiladi, keyin shartli `update`: bir ishga yugurganlardan bittasi yutadi.
+// Qator qulflanmaydi, shuning uchun ish qo'yayotgan tranzaksiyalarga xalaqit bermaydi.
+fn _claim(b: Boss, me: str, k: int) -> Result[Option[Row]] {
+    let many = max(b.threads, 1)
+    var but = ""
+    for _ in b.skip { but += " and name <> ?" }
+    for q in b.queues {
+        while true {
+            let now = date.now()
+            var params: List[json.Json] = [q, now]
+            for s in b.skip { params.push(s) }
+            let spots: List[Spot] = b.db.select("select id, at, tries from astra_jobs where queue = ? and at <= ?{but} order by at, id limit {many}", params)?
+            for i in 0..spots.len {
+                // Har oqim o'z joyidan boshlaydi: bir-biriga urilmaydi.
+                let s = spots[(i + k) % spots.len]
+                if b.db.exec("update astra_jobs set worker = ?, tries = tries + 1, at = ? where id = ? and at = ? and tries = ?", [me, now + _LEASE, s.id, s.at, s.tries])? > 0 {
+                    let rows: List[Row] = b.db.select("select id, queue, name, data, tries, most from astra_jobs where id = ?", [s.id])?
+                    return ok(rows.get(0))
+                }
+            }
+            if spots.len < many { break }
+        }
+    }
+    return ok(none)
+}
+
+// Ishni `web` himoyasi ichida bajaradigan joy: handler ichidagi panic ishchini o'ldirmaydi.
+struct Desk {
+    _web: web.App[int]
+    _in: Channel[Row]
+    _out: Channel[Result[void]]
+}
+
+fn _desk(b: Boss) -> Desk {
+    let rows: Channel[Row] = channel(1)
+    let out: Channel[Result[void]] = channel(1)
+    var w = web.app(0)
+    w.log = false
+    w.get("/", fn(r: web.Req, s: int) -> Result[web.Reply] {
+        match rows.recv() {
+            some(x) => out.send(_handle(b, x))
+            none => {}
+        }
+        return web.text(200, "")
+    })
+    return Desk(_web: w, _in: rows, _out: out)
+}
+
+fn _handle(b: Boss, r: Row) -> Result[void] {
+    for h in b.handlers {
+        if h.name == r.name {
+            let run = h.run
+            return run(Job(id: r.id, name: r.name, tries: r.tries, db: b.db, cache: b.cache, env: b.env), json.parse(r.data)?)
+        }
+    }
+    return err("bunday ish yo'q: {r.name}")
+}
+
+fn Desk._do(self, r: Row) -> Result[void] {
+    // Har urinishda ishchi o'lib qolgan: yana boshlansa, yana o'ldiradi.
+    if r.tries > r.most { return give_up("ishchi bu ish ustida {r.most} marta to'xtab qolgan") }
+    self._in.send(r)
+    let _ = self._web.call("GET", "/", {}, "")?
+    match self._out.try_recv() {
+        some(x) => return x
+        none => return err("panic (matni ishchi logida)")
+    }
+}
+
+// Natijani yozadi. Ish muddati o'tib, boshqa ishchiga o'tgan bo'lsa, hech narsa o'zgarmaydi.
+fn _finish(b: Boss, me: str, r: Row, res: Result[void]) -> Result[void] {
+    match res {
+        ok() => { b.db.exec("delete from astra_jobs where id = ? and worker = ? and tries = ?", [r.id, me, r.tries])? }
+        err(e) => {
+            if e.code != STOP and r.tries < r.most {
+                // 5, 25, 125, 625 ... soniya, eng ko'pi 6 soat.
+                var wait = 5
+                for _ in 1..r.tries { wait = min(wait * 5, 21600) }
+                b.db.exec("update astra_jobs set worker = '', at = ? where id = ? and worker = ? and tries = ?", [date.now() + wait, r.id, me, r.tries])?
+                return ok()
+            }
+            return b.db.tx(fn(d: sql.Db, text: str) -> Result[void] {
+                if d.exec("delete from astra_jobs where id = ? and worker = ? and tries = ?", [r.id, me, r.tries])? > 0 {
+                    d.exec("insert into astra_failed(queue, name, data, most, error, at) values(?, ?, ?, ?, ?, ?)", [r.queue, r.name, r.data, r.most, text, date.now()])?
+                }
+                return ok()
+            }, e.message.replace("\u{0}", " "))
+        }
+    }
+    return ok()
+}
+
+fn _log(b: Boss, text: str) {
+    if b.log { print("{date.format(date.now(), 0, "%Y-%m-%d %H:%M:%S")} {text}") }
+}
+
+fn _worker(b: Boss, me: str, k: int, done: Channel[int]) {
+    let desk = _desk(b)
+    while not os.stopping() {
+        var wait = 0.0
+        match _claim(b, me, k) {
+            ok(x) => {
+                match x {
+                    some(r) => {
+                        let from = os.clock()
+                        let res = desk._do(r)
+                        let ms = int((os.clock() - from) * 1000.0)
+                        match res {
+                            ok() => _log(b, "+ {r.name} #{r.id} {ms}ms")
+                            err(e) => _log(b, "- {r.name} #{r.id} {ms}ms, {r.tries}/{r.most}: {e.message}")
+                        }
+                        let saved = again.run(b.db, fn() -> Result[bool] {
+                            _finish(b, me, r, res)?
+                            return ok(true)
+                        })
+                        match saved {
+                            ok(_) => {}
+                            // Yozilmasa, muddati tugagach qayta bajariladi.
+                            err(e) => _log(b, "! {r.name} #{r.id}: natija yozilmadi: {e.message}")
+                        }
+                    }
+                    none => {
+                        if b.once { break }
+                        wait = 1.0
+                    }
+                }
+            }
+            err(e) => {
+                _log(b, "! navbat o'qilmadi: {e.message}")
+                wait = if e.code == sql.RETRY { 0.1 } else { 3.0 }
+            }
+        }
+        let end = os.clock() + wait
+        while os.clock() < end and not os.stopping() { os.sleep(0.05) }
+    }
+    done.send(k)
+}
+
+// SIGTERM yoki Ctrl+C gacha ishlaydi, boshlangan ishlar tugashini kutadi. `tick` har daqiqada bir marta chaqiriladi (jadval).
+fn work(b: Boss, tick: fn(int) -> Result[void]) -> Result[void] {
+    if b.threads < 1 { return err("oqimlar soni kamida 1 bo'lsin") }
+    let _ = os.stopping()
+    let me = crypto.token()
+    let done: Channel[int] = channel(b.threads)
+    var minute = 0
+    var later = 0
+    var kept = date.now()
+    var left = b.threads
+    var started = false
+    while left > 0 {
+        let now = date.now()
+        if now / 60 != minute and now >= later and not os.stopping() {
+            match tick(now) {
+                ok() => minute = now / 60
+                err(e) => {
+                    _log(b, "! jadval: {e.message}")
+                    later = now + 5
+                }
+            }
+        }
+        if not started {
+            for k in 0..b.threads { spawn _worker(b, me, k, done) }
+            started = true
+        }
+        if now - kept >= _LEASE / 3 {
+            match b.db.exec("update astra_jobs set at = ? where worker = ?", [now + _LEASE, me]) {
+                ok(_) => kept = now
+                err(e) => {
+                    _log(b, "! muddat uzaytirilmadi: {e.message}")
+                    kept += 3
+                }
+            }
+        }
+        match done.try_recv() {
+            some(_) => left -= 1
+            none => os.sleep(0.05)
+        }
+    }
+    return ok()
+}
+
+// Testlar uchun: vaqti kelgan hamma ishni shu oqimda bajaradi, nechta bo'lganini qaytaradi. Birinchi xatoda to'xtaydi.
+fn drain(b: Boss) -> Result[int] {
+    let desk = _desk(b)
+    var n = 0
+    while true {
+        match _claim(b, "drain", 0)? {
+            some(r) => {
+                match desk._do(r) {
+                    ok() => _finish(b, "drain", r, ok())?
+                    err(e) => return err(Error(message: "{r.name}: {e.message}", code: e.code))
+                }
+                n += 1
+            }
+            none => break
+        }
+    }
+    return ok(n)
+}
+
+// ---- Muvaffaqiyatsizlar ----
+
+struct Failed {
+    id: int
+    queue: str
+    name: str
+    data: str
+    most: int
+    error: str
+    at: int
+}
+
+fn failed(db: sql.Db) -> Result[List[Failed]] { return db.select("select id, queue, name, data, most, error, at from astra_failed order by id", []) }
+
+// Navbatga qaytaradi, urinishlar boshidan sanaladi. `id` 0 bo'lsa, hammasini. Nechtasi qaytganini beradi.
+fn retry(db: sql.Db, id: int) -> Result[int] {
+    return db.tx(fn(d: sql.Db, id: int) -> Result[int] {
+        let all: List[Failed] = d.select("select id, queue, name, data, most, error, at from astra_failed where id = ? or ? = 0 order by id", [id, id])?
+        var n = 0
+        for f in all {
+            if d.exec("delete from astra_failed where id = ?", [f.id])? > 0 {
+                d.exec("insert into astra_jobs(queue, name, data, tries, most, at, worker) values(?, ?, ?, 0, ?, ?, '')", [f.queue, f.name, f.data, f.most, date.now()])?
+                n += 1
+            }
+        }
+        return ok(n)
+    }, id)
+}
+
+// Ro'yxatdan o'chiradi, `id` 0 bo'lsa, hammasini.
+fn forget(db: sql.Db, id: int) -> Result[int] { return db.exec("delete from astra_failed where id = ? or ? = 0", [id, id]) }

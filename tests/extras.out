@@ -1,0 +1,34 @@
++ TMP/m/0001_create_users.json
+  users jadvali yaratiladi
+  users(email) indeksi qo'shiladi
+  posts jadvali yaratiladi
+ok
+err(Error(message: "avval `migrate` buyrug'ini bajaring"))
+Bir none 1 some("2 1") 0
+err(Error(message: "belgila: id: int kutilgan, bu yerda satr"))
++ ishlar
+0
+2 ["a@a.uz"] Parolni tiklash
+400 {"error":"Havola eskirgan yoki ishlatilgan"} true
+true false
+true true true
++ xatlar
+application/json
+{"openapi":"3.1.0","info":{"title":"Astra","version":"1.0.0"},"paths":{"/posts":{"get":{"responses":{"200":{"description":"Bajarildi","content":{"application/json":{"schema":{"$ref":"#/components/schemas/orm.Page_Post"}}}},"422":{"description":"Ma'lumotlar noto'g'ri","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"default":{"description":"Xato","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}},"parameters":[{"name":"q","in":"query","required":true,"schema":{"type":"string"}},{"name":"page","in":"query","required":false,"schema":{"type":"integer","format":"int64"}}]}},"/posts/{id}":{"get":{"responses":{"200":{"description":"Bajarildi","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Post"}}}},"204":{"description":"Yo'q"},"default":{"description":"Xato","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}},"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}]}},"/ask":{"post":{"responses":{"204":{"description":"Bajarildi"},"422":{"description":"Ma'lumotlar noto'g'ri","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"default":{"description":"Xato","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}},"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Email"}}}}}},"/reset":{"post":{"responses":{"204":{"description":"Bajarildi"},"422":{"description":"Ma'lumotlar noto'g'ri","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"default":{"description":"Xato","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}},"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Reset"}}}}}},"/hits":{"get":{"responses":{"200":{"description":"Bajarildi","content":{"application/json":{"schema":{"type":"integer","format":"int64"}}}},"default":{"description":"Xato","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}}}},"/api/posts":{"post":{"responses":{"201":{"description":"Bajarildi","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Post"}}}},"422":{"description":"Ma'lumotlar noto'g'ri","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"401":{"description":"Kirilmagan","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"403":{"description":"Ruxsat yo'q: muharrir","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"default":{"description":"Xato","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}},"summary":"Yangi <maqola>","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/NewPost"}}}},"security":[{"token":[]},{"cookie":[]}]}},"/api/posts/{id}":{"delete":{"responses":{"204":{"description":"Bajarildi"},"401":{"description":"Kirilmagan","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"403":{"description":"Ruxsat yo'q: muharrir","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}},"default":{"description":"Xato","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Error"}}}}},"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"security":[{"token":[]},{"cookie":[]}]}}},"components":{"schemas":{"Error":{"type":"object","required":["error"],"properties":{"error":{"type":"string"},"fields":{"type":"object","additionalProperties":{"type":"string"}}}},"Post":{"type":"object","properties":{"id":{"type":"integer","format":"int64"},"title":{"type":"string"},"body":{"anyOf":[{"type":"string"},{"type":"null"}]},"tags":{"type":"array","items":{"type":"string"}}},"required":["id","title","tags"]},"orm.Page_Post":{"type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/components/schemas/Post"}},"total":{"type":"integer","format":"int64"},"page":{"type":"integer","format":"int64"},"pages":{"type":"integer","format":"int64"}},"required":["items","total","page","pages"]},"Email":{"type":"object","properties":{"email":{"type":"string"}},"required":["email"]},"Reset":{"type":"object","properties":{"token":{"type":"string"},"password":{"type":"string"}},"required":["token","password"]},"NewPost":{"type":"object","properties":{"title":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}}},"required":["title","tags"]}},"securitySchemes":{"token":{"type":"http","scheme":"bearer"},"cookie":{"type":"apiKey","in":"cookie","name":"astra"}}}}
++ hujjat
+3 ta o'tdi, 0 ta yiqildi
+ok
++ 0001_create_users
+work ok
+failed 1
+1 ta ish navbatga qaytdi
+retry ok
+failed 0
+retry err(Error(message: "ish raqami yoki `all` yozing"))
+forget err(Error(message: "ish raqami yoki `all` yozing"))
+0 ta ish o'chirildi
+forget ok
+work err(Error(message: "oqimlar soni kamida 1 bo'lsin"))
+work err(Error(message: "noma'lum argument: --tez"))
+work ok
+err(Error(message: "x: jadval beshta qismdan iborat bo'lsin (daqiqa soat kun oy hafta-kuni): `* * *`"))

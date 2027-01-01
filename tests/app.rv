@@ -194,7 +194,7 @@ fn fails(t: test.Client) -> Result[void] { return test.equal(1 + 1, 3) }
 // Oldingi sinovdan qolgan jadvallar.
 fn reset(url: str) -> Result[void] {
     let db = sql.open(url)?
-    for t in ["links", "posts", "users", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles"] { db.exec("drop table if exists {t}", [])? }
+    for t in ["links", "posts", "users", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache"] { db.exec("drop table if exists {t}", [])? }
     db.close()
     return ok()
 }

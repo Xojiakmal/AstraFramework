@@ -1,0 +1,170 @@
+// Kesh: qayta hisoblasa bo'ladigan natijalar, muddati bilan. Xotirada (shu dastur ichida) yoki bazada (hamma serverga umumiy).
+import astra/date
+import astra/again
+import crypto
+import json
+import memo
+import os
+import sql
+
+// Hisoblayotgan oqim shuncha soniya kutiladi, keyin boshqasi ham hisoblay oladi.
+let _HOLD = 10
+
+struct Cache { _db: Option[sql.Db] }
+
+struct Row { value: str, n: int }
+
+fn memory() -> Cache { return Cache(_db: none) }
+
+// Bazadagi kesh ochiq tranzaksiyaga kiradi: u bekor bo'lsa, yozilgani ham yo'qoladi.
+fn database(db: sql.Db) -> Cache { return Cache(_db: some(db)) }
+
+// Ustunga sig'maydigan kalitning xeshi yoziladi. MySQL oxirgi bo'sh joyni farqlamaydi, bunday kalit ham xeshlanadi.
+fn _name(key: str) -> str { return if key.len <= 160 and not key.ends_with(" ") { key } else { "sha256 {crypto.sha256(key)}" } }
+
+fn _until(seconds: int) -> int { return if seconds <= 0 { 0 } else { date.now() + seconds } }
+
+fn Cache._read(self, key: str) -> Result[Option[str]] {
+    match self._db {
+        none => return ok(memo.get(key))
+        some(db) => {
+            let rows: List[Row] = db.select("select value, n from astra_cache where name = ? and (until = 0 or until > ?)", [_name(key), date.now()])?
+            if rows.len == 0 { return ok(none) }
+            return ok(some(if rows[0].value == "" { str(rows[0].n) } else { rows[0].value }))
+        }
+    }
+}
+
+// Yozilganining turi o'zgargan bo'lsa (dastur yangilangan), yo'q deb hisoblanadi.
+fn Cache.get[T: Json](self, key: str) -> Result[Option[T]] {
+    match self._read(key)? {
+        some(s) => {
+            let r: Result[T] = json.decode(s)
+            match r {
+                ok(x) => return ok(some(x))
+                err(_) => return ok(none)
+            }
+        }
+        none => return ok(none)
+    }
+}
+
+// `seconds` 0 bo'lsa, muddatsiz.
+fn Cache.put(self, key: str, value: json.Json, seconds: int) -> Result[void] {
+    match self._db {
+        none => memo.put(key, json.encode(value), float(seconds))
+        some(db) => {
+            // Son alohida ustunda turadi: `add` uni bazaning o'zida oshiradi.
+            var text = ""
+            var n = 0
+            match value {
+                int(i) => n = i
+                _ => text = json.encode(value)
+            }
+            let set = if db.kind() == "mysql" {
+                "on duplicate key update value = values(value), n = values(n), until = values(until)"
+            } else { "on conflict (name) do update set value = excluded.value, n = excluded.n, until = excluded.until" }
+            let row: List[json.Json] = [_name(key), text, n, _until(seconds)]
+            again.run(db, fn() -> Result[int] { return db.exec("insert into astra_cache(name, value, n, until) values(?, ?, ?, ?) {set}", row) })?
+        }
+    }
+    return ok()
+}
+
+// Faqat kalit band bo'lmasa yozadi: bir vaqtda chaqirganlardan bittasi `true` oladi.
+fn Cache.claim(self, key: str, value: str, seconds: int) -> Result[bool] {
+    match self._db {
+        none => return ok(memo.claim(key, json.encode(value), float(seconds)))
+        some(db) => return again.run(db, fn() -> Result[bool] { return _claim(db, _name(key), json.encode(value), 0, _until(seconds)) })
+    }
+}
+
+fn _claim(db: sql.Db, name: str, value: str, n: int, until: int) -> Result[bool] {
+    db.exec("delete from astra_cache where name = ? and until > 0 and until <= ?", [name, date.now()])?
+    let cols = "into astra_cache(name, value, n, until) values(?, ?, ?, ?)"
+    let q = if db.kind() == "mysql" { "insert ignore {cols}" } else { "insert {cols} on conflict do nothing" }
+    return ok(db.exec(q, [name, value, n, until])? > 0)
+}
+
+// Bor bo'lsa o'shani, bo'lmasa `f` natijasini saqlab qaytaradi. Bir vaqtda so'raganlardan bittasi hisoblaydi, qolgani kutadi.
+// `let top: List[Post] = c.cache.remember("top", 60, fn() -> Result[List[Post]] { ... })?`
+fn Cache.remember[T: Json](self, key: str, seconds: int, f: fn() -> Result[T]) -> Result[T] {
+    let lock = "{key} (hisoblanmoqda)"
+    let me = crypto.token()
+    let end = os.clock() + float(_HOLD)
+    var pause = 0.002
+    while true {
+        let old: Option[T] = self.get(key)?
+        match old {
+            some(x) => return ok(x)
+            none => {}
+        }
+        if self.claim(lock, me, _HOLD)? { break }
+        if os.clock() > end { break }
+        os.sleep(pause)
+        pause = min(pause * 2.0, 0.1)
+    }
+    // Qulfni kutib olgan bo'lsa, oldingisi yozib ulgurgan bo'lishi mumkin.
+    let fresh: Option[T] = self.get(key)?
+    let r: Result[T] = match fresh {
+        some(x) => ok(x)
+        none => f()
+    }
+    match r {
+        ok(x) => {
+            if fresh.is_none() { self.put(key, x, seconds)? }
+        }
+        err(_) => {}
+    }
+    self._release(lock, me)?
+    return r
+}
+
+// Qulf muddati o'tib, boshqaga o'tgan bo'lsa, unga tegilmaydi.
+fn Cache._release(self, key: str, value: str) -> Result[void] {
+    match self._db {
+        none => { let _ = memo.remove_if(key, json.encode(value)) }
+        some(db) => { db.exec("delete from astra_cache where name = ? and value = ?", [_name(key), json.encode(value)])? }
+    }
+    return ok()
+}
+
+// Sanagich: qo'shib, yangi qiymatini beradi. Muddat birinchi qo'shishda boshlanadi, keyingilari uzaytirmaydi.
+fn Cache.add(self, key: str, by: int, seconds: int) -> Result[int] {
+    match self._db {
+        none => return ok(memo.add(key, by, float(seconds)))
+        some(db) => return again.run(db, fn() -> Result[int] {
+            // Qator tranzaksiyadan tashqarida ochiladi: ichida ochilsa, MySQL'da birinchi qo'shuvchilar bir-birini kutib qoladi.
+            let _ = _claim(db, _name(key), "", 0, _until(seconds))?
+            return db.tx(fn(d: sql.Db, name: str) -> Result[int] {
+                d.exec("update astra_cache set n = n + ?, value = '' where name = ?", [by, name])?
+                let rows: List[Row] = d.select("select value, n from astra_cache where name = ?", [name])?
+                // Orada o'chirilgan bo'lsa, qaytadan ochiladi.
+                return if rows.len == 0 { err(Error(message: "kesh sanagichi yo'qoldi: {name}", code: sql.RETRY)) } else { ok(rows[0].n) }
+            }, _name(key))
+        })
+    }
+}
+
+// Bor edimi.
+fn Cache.forget(self, key: str) -> Result[bool] {
+    match self._db {
+        none => return ok(memo.remove(key))
+        some(db) => return ok(db.exec("delete from astra_cache where name = ?", [_name(key)])? > 0)
+    }
+}
+
+// Hammasini o'chiradi.
+fn Cache.clear(self) -> Result[void] {
+    match self._db {
+        none => memo.clear()
+        some(db) => { db.exec("delete from astra_cache", [])? }
+    }
+    return ok()
+}
+
+// Bazadagi muddati o'tganlarni o'chiradi.
+fn clean(db: sql.Db) -> Result[void] {
+    db.exec("delete from astra_cache where until > 0 and until <= ?", [date.now()])?
+    return ok()
+}

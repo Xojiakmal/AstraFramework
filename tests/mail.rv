@@ -1,0 +1,74 @@
+import astra/env
+import astra/mail
+import crypto
+import json
+
+// Har safar o'zgaradigan qismlari: sana, chegara.
+fn stable(s: str) -> str {
+    var out: List[str] = []
+    var edges: List[str] = []
+    for line in s.split("\r\n") {
+        if line.starts_with("Date: ") {
+            out.push("Date: ({line.len})")
+            continue
+        }
+        var l = line
+        match line.find("boundary=\"") {
+            some(at) => edges.push(line.slice(at + 10, line.len - 1))
+            none => {}
+        }
+        for i in 0..edges.len { l = l.replace(edges[i], "CHEGARA{i}") }
+        out.push(l)
+    }
+    return out.join("\n")
+}
+
+fn bad(m: mail.Letter) {
+    match mail.build(m, "a@a.uz") {
+        ok(_) => print("O'TIB KETDI")
+        err(e) => print(e.message)
+    }
+}
+
+fn main() -> Result[void] {
+    var m = mail.letter("ali@sayt.uz", "Salom")
+    m.id = "1"
+    m.text = "Bir\nikki"
+    print(stable(mail.build(m, "Do'kon <info@dokon.uz>")?))
+    m.to = ["Ali \"Zo'r\" Valiyev <ali@sayt.uz>", "vali@sayt.uz"]
+    m.cc = ["Привет Мир <mir@sayt.uz>"]
+    m.bcc = ["yashirin@sayt.uz"]
+    m.reply_to = "javob@sayt.uz"
+    m.subject = "Buyurtmangiz qabul qilindi: juda ham uzun mavzu, ғ қ ҳ harflari bilan, yana ham uzunroq"
+    m.html = "<h1>{"uzun ".repeat(30)}</h1>"
+    m.files = [mail.File(name: "hisob 1/2.txt", type: "text/plain", data: crypto.base64("fayl"))]
+    let full = mail.build(m, "info@dokon.uz")?
+    print(stable(full))
+    print(full.contains("yashirin"), json.encode(m).contains("yashirin"))
+
+    // Sarlavhaga begona qator qo'shib bo'lmaydi.
+    for to in ["a@a.uz\r\nBcc: b@b.uz", "A\nB <a@a.uz>", "a@a.uz, b@b.uz", "yoq", "", "<a@a.uz", "a b@a.uz"] {
+        var x = m
+        x.to = [to]
+        bad(x)
+    }
+    var x = m
+    x.subject = "a\r\nBcc: b@b.uz"
+    bad(x)
+    x = m
+    x.reply_to = "a@a.uz\r\nX: 1"
+    bad(x)
+    x = m
+    x.files = [mail.File(name: "a\r\nb", type: "text/plain", data: "")]
+    bad(x)
+    x = m
+    x.to = []
+    bad(x)
+    x = mail.letter("a@a.uz", "a")
+    bad(x)
+
+    print(mail.settings(env.parse("MAIL_URL=smtp://a")?).is_err(), mail.settings(env.parse("A=1")?).is_err())
+    let s = mail.settings(env.parse("MAIL_URL=log")?)?
+    mail.deliver(s, m)?
+    return ok()
+}

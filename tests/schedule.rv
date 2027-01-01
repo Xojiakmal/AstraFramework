@@ -1,0 +1,67 @@
+import astra/date
+import astra/migrate
+import astra/schedule
+import crypto
+import fs
+import os
+import sql
+
+struct Name { name: str }
+
+fn names(db: sql.Db) -> Result[List[str]] {
+    let rows: List[Name] = db.select("select name from astra_jobs order by name, id", [])?
+    var out: List[str] = []
+    for r in rows { out.push(r.name) }
+    db.exec("delete from astra_jobs", [])?
+    return ok(out)
+}
+
+fn show(cron: str, after: int, zone: int) {
+    match schedule.next(cron, after, zone) {
+        ok(t) => print("{cron}: {date.format(t, zone, "%Y-%m-%d %H:%M:%S")}")
+        err(e) => print(e.message)
+    }
+}
+
+fn tick(db: sql.Db, tasks: List[schedule.Task], now: int, out: Channel[bool]) { out.send(schedule.tick(db, tasks, 0, now).is_ok()) }
+
+fn main() -> Result[void] {
+    // 2027-01-01 00:00:30, juma.
+    let t = 1798761630
+    for c in ["* * * * *", "*/15 * * * *", "0 3 * * *", "30 9 * * 1-5", "0 0 * * 0", "0 0 * * 7", "0 0 29 2 *", "0 12 13 * 5", "5,50 8-10/2 1 */3 *", "0 0 31 * *", "@hourly", "@daily", "@weekly", "@monthly", "59 23 31 12 *"] { show(c, t, 0) }
+    show("0 3 * * *", t, 5)
+    show("0 3 * * *", t, -11)
+    // Aynan vaqtida turgan bo'lsa, keyingisi.
+    show("0 0 * * *", t - 30, 0)
+    for c in ["", "* * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "*/0 * * * *", "5-1 * * * *", "a * * * *", "1-2-3 * * * *", "-1 * * * *", "0 0 30 2 *", "1,,2 * * * *"] { show(c, t, 0) }
+
+    let url = os.env("SQL_URL").or_else("sqlite::memory:")
+    let db = sql.open(url)?
+    for t in ["astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache"] { db.exec("drop table if exists {t}", [])? }
+    let dir = "/tmp/astra-schedule-{crypto.token()}"
+    fs.mkdir(dir)?
+    migrate.up(db, url, dir)?
+    let tasks = [schedule.Task(name: "har daqiqa", cron: "* * * * *"), schedule.Task(name: "har soat", cron: "0 * * * *")]
+    schedule.tick(db, tasks, 0, t)?
+    print("birinchi marta", names(db)?)
+    schedule.tick(db, tasks, 0, t + 60)?
+    schedule.tick(db, tasks, 0, t + 60)?
+    print("bir daqiqa", names(db)?)
+    // Uch soat ishlamagan: har biri bir marta.
+    schedule.tick(db, tasks, 0, t + 10800)?
+    print("uch soat", names(db)?)
+    // Sakkizta server bir vaqtda.
+    let out: Channel[bool] = channel(8)
+    for _ in 0..8 { spawn tick(db, tasks, t + 20000, out) }
+    for _ in 0..8 { let _ = out.recv() }
+    print("sakkiz server", names(db)?)
+    // Jadvali o'zgargan ish darrov bajarilmaydi.
+    let moved = [schedule.Task(name: "har soat", cron: "30 * * * *")]
+    schedule.tick(db, moved, 0, t + 90000)?
+    print("o'zgardi", names(db)?)
+    schedule.tick(db, moved, 0, t + 93600)?
+    print("yangi vaqtda", names(db)?)
+    fs.remove(dir)?
+    db.close()
+    return ok()
+}

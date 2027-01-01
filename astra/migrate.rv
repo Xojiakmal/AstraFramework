@@ -1028,7 +1028,12 @@ fn _system() -> List[Migration] {
         _own("astra_sessions", ["token str 64", "user_id int", "seen int", "until int"], "token", ["user_id"]),
         _own("astra_tokens", ["id int", "token str 64", "user_id int", "name str 255", "at int", "until int"], "id", ["user_id"]),
         _own("astra_passwords", ["user_id int", "hash str 255"], "user_id", []),
-        _own("astra_roles", ["user_id int", "role str 64"], "user_id,role", [])
+        _own("astra_roles", ["user_id int", "role str 64"], "user_id,role", []),
+        _own("astra_tickets", ["token str 64", "user_id int", "purpose str 64", "until int"], "token", ["user_id"]),
+        _own("astra_jobs", ["id int", "queue str 64", "name str 190", "data text", "tries int", "most int", "at int", "worker str 64"], "id", ["queue,at", "worker"]),
+        _own("astra_failed", ["id int", "queue str 64", "name str 190", "data text", "most int", "error text", "at int"], "id", []),
+        _own("astra_schedule", ["name str 190", "cron str 255", "at int"], "name", []),
+        _own("astra_cache", ["name str 190", "value text", "n int", "until int"], "name", ["until"])
     ]
     var ops: List[Op] = []
     for x in s { ops = ops + _create(x) }

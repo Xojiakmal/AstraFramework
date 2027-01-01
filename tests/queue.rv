@@ -1,0 +1,169 @@
+import astra/cache
+import astra/env
+import astra/migrate
+import astra/queue
+import crypto
+import fs
+import json
+import os
+import sql
+
+struct Row { id: int, tries: int, wait: int, worker: str }
+
+struct Count { n: int }
+
+fn boss(db: sql.Db, handlers: List[queue.Handler]) -> Result[queue.Boss] {
+    return ok(queue.Boss(
+        db: db,
+        cache: cache.memory(),
+        env: env.parse("A=1")?,
+        handlers: handlers,
+        queues: ["default"],
+        threads: 4,
+        once: true,
+        log: false,
+        skip: []
+    ))
+}
+
+fn idle(now: int) -> Result[void] { return ok() }
+
+fn count(db: sql.Db, table: str) -> Result[int] {
+    let r: List[Count] = db.select("select count(*) as n from {table}", [])?
+    return ok(r[0].n)
+}
+
+fn rows(db: sql.Db) -> Result[List[Row]] { return db.select("select id, tries, at - ? as wait, worker from astra_jobs order by id", [int(os.time())]) }
+
+// Kutayotgan ishlarning vaqtini keltiradi.
+fn hurry(db: sql.Db) -> Result[void] {
+    db.exec("update astra_jobs set at = 1", [])?
+    return ok()
+}
+
+// Hamma ish aniq bir marta bajariladi.
+fn once(db: sql.Db) -> Result[void] {
+    db.exec("drop table if exists done", [])?
+    db.exec("create table done(job int, n int)", [])?
+    for i in 0..60 { queue.push(db, "yoz", {"n": i})? }
+    let b = boss(db, [queue.Handler(name: "yoz", run: fn(j: queue.Job, data: json.Json) -> Result[void] {
+        let x: Count = data.to()?
+        j.db.exec("insert into done(job, n) values(?, ?)", [j.id, x.n])?
+        return ok()
+    })])?
+    // Ikki ishchi, har birida 4 oqim.
+    let end: Channel[bool] = channel(1)
+    spawn other(b, end)
+    queue.work(b, idle)?
+    let _ = end.recv()
+    let sum: List[Count] = db.select("select count(distinct n) as n from done", [])?
+    print("bajarildi:", count(db, "done")?, sum[0].n, "qoldi:", count(db, "astra_jobs")?, count(db, "astra_failed")?)
+    db.exec("drop table done", [])?
+    return ok()
+}
+
+fn other(b: queue.Boss, end: Channel[bool]) { end.send(queue.work(b, idle).is_ok()) }
+
+// Xato, noma'lum ish, qayta urinish.
+fn failing(db: sql.Db) -> Result[void] {
+    let b = boss(db, [
+        queue.Handler(name: "xato", run: fn(j: queue.Job, data: json.Json) -> Result[void] { return err("tarmoq yo'q {j.tries}") }),
+        queue.Handler(name: "bas", run: fn(j: queue.Job, data: json.Json) -> Result[void] { return queue.give_up("foydasi yo'q") }),
+        // Ichidagi tranzaksiya bekor bo'ladi, ishning o'zi esa hisobda qoladi.
+        queue.Handler(name: "tx", run: fn(j: queue.Job, data: json.Json) -> Result[void] {
+            return j.db.tx(fn(d: sql.Db, x: int) -> Result[void] {
+                queue.push(d, "bas", {})?
+                return err("bekor")
+            }, 0)
+        })
+    ])?
+    queue.job("xato", {"a": [1, "o'zbek"]}).tries(3).push(db)?
+    for want in [5, 25] {
+        queue.work(b, idle)?
+        let r = rows(db)?[0]
+        print("urinish", r.tries, r.wait > want - 3 and r.wait <= want, r.worker == "")
+        hurry(db)?
+    }
+    queue.work(b, idle)?
+    for name in ["bas", "tx", "yoq"] {
+        queue.job(name, json.Json.null).tries(if name == "bas" { 9 } else { 1 }).push(db)?
+        queue.work(b, idle)?
+    }
+    for f in queue.failed(db)? { print(f.name, f.most, f.error, f.data) }
+    let first = queue.failed(db)?[0].id
+    print("qaytdi", queue.retry(db, first)?, queue.retry(db, first)?, rows(db)?[0].tries, count(db, "astra_jobs")?)
+    print("o'chdi", queue.forget(db, first)?, queue.forget(db, 0)?)
+    db.exec("delete from astra_jobs", [])?
+    return ok()
+}
+
+// Ishchi ish o'rtasida o'lgan: muddati tugagach, boshqasi davom ettiradi.
+fn dead(db: sql.Db) -> Result[void] {
+    let b = boss(db, [queue.Handler(name: "ish", run: fn(j: queue.Job, data: json.Json) -> Result[void] {
+        print("ish", j.tries, j.env.get("A")?)
+        return ok()
+    })])?
+    queue.job("ish", {}).tries(2).push(db)?
+    db.exec("update astra_jobs set worker = 'olgan', tries = 1, at = at + 60", [])?
+    queue.work(b, idle)?
+    print("hali band", count(db, "astra_jobs")?)
+    hurry(db)?
+    queue.work(b, idle)?
+    // Har safar o'ldiradigan ish cheksiz aylanmaydi.
+    queue.job("ish", {}).tries(2).push(db)?
+    db.exec("update astra_jobs set worker = 'olgan', tries = 2, at = 1", [])?
+    queue.work(b, idle)?
+    print(queue.failed(db)?[0].error, queue.forget(db, 0)?)
+    return ok()
+}
+
+fn order(db: sql.Db) -> Result[void] {
+    let say = queue.Handler(name: "de", run: fn(j: queue.Job, data: json.Json) -> Result[void] {
+        print("de", data.as_str().or_else("?"))
+        return ok()
+    })
+    var b = boss(db, [say])?
+    b.threads = 1
+    b.queues = ["tez", "default"]
+    queue.push(db, "de", "oddiy")?
+    queue.job("de", "tez 1").on("tez").push(db)?
+    queue.job("de", "tez 2").on("tez").push(db)?
+    queue.job("de", "keyin").delay(100).push(db)?
+    queue.job("de", "begona").on("boshqa").push(db)?
+    queue.work(b, idle)?
+    print("qoldi", count(db, "astra_jobs")?)
+    db.exec("delete from astra_jobs", [])?
+
+    // Bekor bo'lgan tranzaksiyadagi ish yo'qoladi.
+    let r: Result[int] = db.tx(fn(d: sql.Db, x: int) -> Result[int] {
+        queue.push(d, "de", "bekor")?
+        return err("bekor")
+    }, 0)
+    print(r.is_err(), count(db, "astra_jobs")?)
+
+    queue.push(db, "de", "drain")?
+    queue.push(db, "sir", "tegilmaydi")?
+    b.skip = ["sir"]
+    print(queue.drain(b)?, count(db, "astra_jobs")?)
+    b.skip = []
+    print(queue.drain(b))
+    for bad in [queue.job("", 1).push(db), queue.job("a", 1).on("a,b").push(db), queue.job("a", 1).tries(0).push(db)] { print(bad) }
+    db.exec("delete from astra_jobs", [])?
+    return ok()
+}
+
+fn main() -> Result[void] {
+    let url = os.env("SQL_URL").or_else("sqlite::memory:")
+    let db = sql.open(url)?
+    for t in ["astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache"] { db.exec("drop table if exists {t}", [])? }
+    let dir = "/tmp/astra-queue-{crypto.token()}"
+    fs.mkdir(dir)?
+    migrate.up(db, url, dir)?
+    once(db)?
+    failing(db)?
+    dead(db)?
+    order(db)?
+    fs.remove(dir)?
+    db.close()
+    return ok()
+}

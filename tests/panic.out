@@ -1,0 +1,8 @@
+panic: indeks chegaradan tashqarida: 1, uzunlik 0
+tests/panic.rv:48
+xato: GET /: indeks chegaradan tashqarida: 1, uzunlik 0 tests/panic.rv:48
+xato: GET /: tranzaksiya yopilmagan edi, bekor qilindi
+qoldi 0
+panic 1 panic (matni ishchi logida) 1
+bajarildi
+qoldi 0 1

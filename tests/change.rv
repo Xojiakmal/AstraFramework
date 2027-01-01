@@ -44,7 +44,7 @@ fn quiet(q: str) -> Option[bool] { return some(true) }
 
 fn clear(db: sql.Db, dir: str) -> Result[void] {
     for t in ["kid", "t", "t2", "raw"] { db.exec("drop table if exists {t}", [])? }
-    for t in ["astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles"] { db.exec("drop table if exists {t}", [])? }
+    for t in ["astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache"] { db.exec("drop table if exists {t}", [])? }
     if fs.is_dir(dir) {
         for f in fs.list(dir)? { fs.remove("{dir}/{f}")? }
     }

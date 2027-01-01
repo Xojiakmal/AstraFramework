@@ -1,0 +1,22 @@
+// To'qnashuvda (`sql.RETRY`) qayta bajarish.
+import os
+import sql
+
+// `f` ni to'qnashuv tugaguncha qayta chaqiradi, eng ko'pi 10 marta. U faqat bazaga yozsin: boshqa ishi takrorlanadi.
+// Ochiq tranzaksiya ichida bir marta chaqiriladi: to'qnashuv uni butunlay bekor qilgan, qayta boshlash uni ochganning ishi.
+fn run[T](db: sql.Db, f: fn() -> Result[T]) -> Result[T] {
+    let tries = if db.in_tx() { 1 } else { 10 }
+    var pause = 0.002
+    for _ in 1..tries {
+        let r = f()
+        match r {
+            ok(_) => return r
+            err(e) => {
+                if e.code != sql.RETRY { return r }
+            }
+        }
+        os.sleep(pause)
+        pause = min(pause * 2.0, 0.2)
+    }
+    return f()
+}

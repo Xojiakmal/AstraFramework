@@ -1,0 +1,185 @@
+// Ilova orqali: ishlar, jadval, xat, bir martalik havola, kesh va API hujjati birga.
+import astra/app
+import astra/auth
+import astra/mail
+import astra/migrate
+import astra/orm
+import astra/queue
+import astra/test
+import crypto
+import fs
+import json
+import os
+import sql
+import web
+
+struct User { id: int, email: str }
+
+struct Post {
+    id: int
+    title: str
+    body: Option[str]
+    tags: List[str]
+}
+
+struct NewPost { title: str, tags: List[str] }
+
+struct Find { q: str, page: Option[int] }
+
+struct Email { email: str }
+
+struct Reset { token: str, password: str }
+
+struct Grow { id: int, by: int }
+
+fn users(db: sql.Db) -> orm.Table[User] { return orm.table(db, "users") }
+
+fn posts(db: sql.Db) -> orm.Table[Post] { return orm.table(db, "posts") }
+
+fn ask(c: app.Ctx, f: Email) -> Result[void] {
+    match users(c.db).eq("email", f.email).first()? {
+        some(u) => {
+            let key = auth.ticket(c.db, u.id, "reset", 3600)?
+            var m = mail.letter(u.email, "Parolni tiklash")
+            m.html = web.render("reset.html", {"key": key})?
+            c.mail(m)?
+        }
+        none => {}
+    }
+    return ok()
+}
+
+fn api(g: app.App) -> Result[app.App] {
+    var a = g
+    a.need("muharrir")
+    a.post("/posts", fn(c: app.Ctx, n: NewPost) -> Result[Post] {
+        let p = posts(c.db).create({"title": n.title, "tags": n.tags})?
+        queue.push(c.db, "belgila", {"id": p.id, "by": 2})?
+        return ok(p)
+    })
+    a.doc("Yangi <maqola>", 201)
+    a.delete("/posts/:id", fn(c: app.Ctx) -> Result[void] { return posts(c.db).delete(c.req.int("id")?) })
+    a.job("guruh ishi", fn(j: queue.Job, d: json.Json) -> Result[void] { return ok() })
+    return ok(a)
+}
+
+fn build(x: app.App) -> Result[app.App] {
+    var a = x
+    a.model(users(a.db), [migrate.unique("email")])
+    a.model(posts(a.db), [])
+    a.page("/", fn(c: app.Ctx) -> Result[web.Reply] { return web.text(200, "bosh sahifa") })
+    a.get_with("/posts", fn(c: app.Ctx, f: Find) -> Result[orm.Page[Post]] { return posts(c.db).order("id").page(f.page.or_else(1), 10) })
+    a.get("/posts/:id", fn(c: app.Ctx) -> Result[Option[Post]] { return posts(c.db).eq("id", c.req.int("id")?).first() })
+    a.action("/ask", ask)
+    a.action("/reset", fn(c: app.Ctx, f: Reset) -> Result[void] {
+        let _ = auth.reset(c.db, f.token, f.password)?
+        return ok()
+    })
+    a.get("/hits", fn(c: app.Ctx) -> Result[int] { return c.cache.add("hits", 1, 60) })
+    a.job("belgila", fn(j: queue.Job, g: Grow) -> Result[void] {
+        posts(j.db).update(g.id, {"body": "{g.by} {j.tries}"})?
+        return ok()
+    })
+    a.schedule("kunlik", "0 3 * * *", fn(j: queue.Job) -> Result[void] { return j.cache.put("kunlik", j.name, 60) })
+    a.group("/api", api)?
+    a.docs("/docs")
+    return ok(a)
+}
+
+fn jobs(t: test.Client) -> Result[void] {
+    let u = users(t.db).create({"email": "a@a.uz"})?
+    auth.grant(t.db, u.id, "muharrir")?
+    let w = t.as_user(u.id)?
+    let p: Post = w.post("/api/posts", {"title": "Bir", "tags": ["a"]})?.data()?.to()?
+    print(p.title, p.body, t.work("default")?, posts(t.db).find(p.id)?.body, t.work("default")?)
+    queue.push(t.db, "belgila", {"id": "x"})?
+    print(t.work("default"))
+    test.equal(t.get("/hits")?.body, "1")?
+    return test.equal(t.get("/hits")?.body, "2")
+}
+
+fn mails(t: test.Client) -> Result[void] {
+    // Kesh testlar orasida tozalanadi.
+    test.equal(t.get("/hits")?.body, "1")?
+    let u = users(t.db).create({"email": "a@a.uz"})?
+    auth.set_password(t.db, u.id, "eski-parol")?
+    test.status(t.post("/ask", {"email": "yoq@a.uz"})?, 204)?
+    test.status(t.post("/ask", {"email": "a@a.uz"})?, 204)?
+    test.status(t.post("/ask", {"email": "a@a.uz"})?, 204)?
+    print(t.work("default")?)
+    let all = t.mails()?
+    print(all.len, all[0].to, all[0].subject)
+    let old = all[0].html.trim()
+    let key = all[1].html.trim()
+    // Keyingi havola oldingisini bekor qiladi, maqsad ham tekshiriladi.
+    let bad = t.post("/reset", {"token": old, "password": "yangi-parol"})?
+    print(bad.status, bad.body, auth.redeem(t.db, "tasdiq", key).is_err())
+    let inside = t.as_user(u.id)?
+    test.status(t.post("/reset", {"token": key, "password": "yangi-parol"})?, 204)?
+    print(auth.check_password(t.db, u.id, "yangi-parol")?, auth.check_password(t.db, u.id, "eski-parol")?)
+    test.status(t.post("/reset", {"token": key, "password": "boshqa"})?, 400)?
+    test.status(inside.delete("/api/posts/1")?, 401)?
+    // Parol almashsa, yo'ldagi havola ham o'ladi.
+    let late = auth.ticket(t.db, u.id, "reset", 60)?
+    auth.set_password(t.db, u.id, "uchinchi-parol")?
+    let past = auth.ticket(t.db, u.id, "tasdiq", -1)?
+    let good = auth.ticket(t.db, u.id, "tasdiq", 60)?
+    print(auth.redeem(t.db, "reset", late).is_err(), auth.redeem(t.db, "tasdiq", past).is_err(), auth.redeem(t.db, "tasdiq", good)? == u.id)
+    return ok()
+}
+
+fn docs(t: test.Client) -> Result[void] {
+    let file = t.get("/docs/openapi.json")?
+    print(file.headers["content-type"])
+    print(file.body)
+    let page = t.page("/docs")?
+    test.status(page, 200)?
+    test.has(page, "Yangi &lt;maqola&gt;")?
+    test.has(page, "href=\"/docs/openapi.json\"")?
+    return test.that(not page.body.contains("<maqola>"), "ekranlanmagan")
+}
+
+fn main() -> Result[void] {
+    match os.env("TEST_DATABASE_URL") {
+        some(url) => {
+            let db = sql.open(url)?
+            for t in ["posts", "users", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache"] { db.exec("drop table if exists {t}", [])? }
+            db.close()
+        }
+        none => {}
+    }
+    let dir = "/tmp/astra-extras-{crypto.token()}"
+    fs.mkdir("{dir}/views")?
+    fs.write("{dir}/views/reset.html", "\{\{ key \}\}")?
+    let site = fn(x: app.App) -> Result[app.App] {
+        var a = build(x)?
+        a.views = "{dir}/views"
+        a.migrations = "{dir}/m"
+        return ok(a)
+    }
+    var a = site(app.open("sqlite::memory:")?)?
+    a.log = false
+    print(a.call("make:migration", []))
+    print(a.call("work", ["--once"]))
+    print(test.run(site, [test.case("ishlar", jobs), test.case("xatlar", mails), test.case("hujjat", docs)]))
+
+    // Buyruqlar.
+    a.call("migrate", [])?
+    queue.push(a.db, "yoq ish", 1)?
+    a.db.exec("update astra_jobs set tries = 4", [])?
+    for c in [["work", "--once"], ["failed"], ["retry", "1"], ["failed"], ["retry", "x"], ["forget"], ["forget", "all"], ["work", "--threads", "0", "--once"], ["work", "--tez"], ["work", "--queue", "a,b", "--once"]] {
+        var rest = c
+        let name = rest.remove(0)
+        // Ro'yxatda vaqt bor.
+        if name == "failed" { print("failed", queue.failed(a.db)?.len) } else { print(name, a.call(name, rest)) }
+    }
+    var b = app.open("sqlite::memory:")?
+    b.schedule("x", "* * *", fn(j: queue.Job) -> Result[void] { return ok() })
+    b.job("x", fn(j: queue.Job, d: int) -> Result[void] { return ok() })
+    print(b.call("routes", []))
+    for f in ["m", "views"] {
+        for x in fs.list("{dir}/{f}")? { fs.remove("{dir}/{f}/{x}")? }
+        fs.remove("{dir}/{f}")?
+    }
+    return fs.remove(dir)
+}

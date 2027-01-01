@@ -1,0 +1,15 @@
+// HTML va manzil uchun matnni ekranlash.
+
+fn html(s: str) -> str { return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+// Manzil qismi sifatida: harf, son va `/-_.~` dan boshqasi %XX bo'ladi.
+fn escape(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    var out = ""
+    for i in 0..s.len {
+        let c = s.byte(i)
+        let good = c >= 97 and c <= 122 or c >= 65 and c <= 90 or c >= 45 and c <= 57 or c == 95 or c == 126
+        out += if good { s.slice(i, i + 1) } else { "%{hex.slice(c / 16, c / 16 + 1)}{hex.slice(c % 16, c % 16 + 1)}" }
+    }
+    return out
+}

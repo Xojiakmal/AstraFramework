@@ -1,0 +1,25 @@
+none some(P(a: 2, b: ["x", "'o"])) none
+some("")
+true false
+5 -2
+some(-2) 11
+true false
+some(7) some(1) some(2)
+none true
+336 1
+[40, 40, 40, 40, 40, 40, 40, 40, 40, 40]
+err(Error(message: "xato")) ok(1)
+none
+baza
+none some(P(a: 2, b: ["x", "'o"])) none
+some("")
+true false
+5 -2
+some(-2) 11
+true false
+some(7) some(1) some(2)
+none true
+336 1
+[40, 40, 40, 40, 40, 40, 40, 40, 40, 40]
+err(Error(message: "xato")) ok(1)
+none

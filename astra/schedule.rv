@@ -1,0 +1,132 @@
+// Jadval: vaqti kelgan ishni navbatga qo'yadi. Bir necha server bo'lsa ham har vaqt bir marta qo'yiladi.
+import astra/date
+import astra/queue
+import json
+import sql
+
+// `cron`: daqiqa soat kun oy hafta-kuni. `* 5 1,15 1-5 */10` ko'rinishlari, hafta kuni 0 yoki 7 yakshanba.
+struct Task { name: str, cron: str }
+
+struct Row { name: str, cron: str, at: int }
+
+fn _full(cron: str) -> str {
+    return match cron {
+        "@hourly" => "0 * * * *"
+        "@daily" => "0 0 * * *"
+        "@weekly" => "0 0 * * 1"
+        "@monthly" => "0 0 1 * *"
+        _ => cron
+    }
+}
+
+// Maydonga mos sonlar: `out[n]`.
+fn _field(text: str, least: int, most: int) -> Result[List[bool]] {
+    let bad = "jadval noto'g'ri: `{text}` ({least} dan {most} gacha)"
+    var out: List[bool] = []
+    for _ in 0..most + 1 { out.push(false) }
+    for part in text.split(",") {
+        let cut = part.split("/")
+        if cut.len > 2 { return err(bad) }
+        let step = if cut.len == 2 { _number(cut[1]) } else { 1 }
+        let ends = cut[0].split("-")
+        if ends.len > 2 { return err(bad) }
+        var from = least
+        var to = most
+        if cut[0] != "*" {
+            from = _number(ends[0])
+            to = if ends.len == 2 { _number(ends[1]) } else if cut.len == 2 { most } else { from }
+        }
+        if step < 1 or from < least or to > most or from > to { return err(bad) }
+        var n = from
+        while n <= to {
+            out[n] = true
+            n += step
+        }
+    }
+    return ok(out)
+}
+
+fn _number(s: str) -> int {
+    if s == "" or s.len > 2 { return -1 }
+    for i in 0..s.len {
+        if s.byte(i) < 48 or s.byte(i) > 57 { return -1 }
+    }
+    return s.to_int().or_else(-1)
+}
+
+// `after` dan keyingi birinchi vaqt. `zone`: UTC'dan farq, soatda.
+fn next(cron: str, after: int, zone: int) -> Result[int] {
+    var f: List[str] = []
+    for p in _full(cron).split(" ") {
+        if p != "" { f.push(p) }
+    }
+    if f.len != 5 { return err("jadval beshta qismdan iborat bo'lsin (daqiqa soat kun oy hafta-kuni): `{cron}`") }
+    let minutes = _field(f[0], 0, 59)?
+    let hours = _field(f[1], 0, 23)?
+    let days = _field(f[2], 1, 31)?
+    let months = _field(f[3], 1, 12)?
+    var week = _field(f[4], 0, 7)?
+    week[0] = week[0] or week[7]
+    // Cron odati: kun ham, hafta kuni ham cheklangan bo'lsa, bittasi mos kelishi yetadi.
+    let any_day = f[2].starts_with("*")
+    let any_week = f[4].starts_with("*")
+    let start = date.of(after + 60, zone)
+    var day = after + 60 - start.hour * 3600 - start.minute * 60 - start.second
+    var hour = start.hour
+    var minute = start.minute
+    // 29-fevral eng ko'pi 8 yilda bir keladi.
+    for _ in 0..366 * 8 + 2 {
+        let d = date.of(day, zone)
+        let good = if any_day or any_week { days[d.day] and week[d.weekday] } else { days[d.day] or week[d.weekday] }
+        if good and months[d.month] {
+            for h in hour..24 {
+                if hours[h] {
+                    for m in (if h == hour { minute } else { 0 })..60 {
+                        if minutes[m] { return ok(day + h * 3600 + m * 60) }
+                    }
+                }
+            }
+        }
+        day += 86400
+        hour = 0
+        minute = 0
+    }
+    return err("jadval hech qachon kelmaydi: `{cron}`")
+}
+
+// Vaqti kelganlarini navbatga qo'yadi. Ishchi yoqilmagan paytda o'tib ketgani bir marta bajariladi.
+fn tick(db: sql.Db, tasks: List[Task], zone: int, now: int) -> Result[void] {
+    if tasks.len == 0 { return ok() }
+    var old: Map[str, Row] = {}
+    let rows: List[Row] = db.select("select name, cron, at from astra_schedule", [])?
+    for r in rows { old[r.name] = r }
+    for t in tasks {
+        let want = "{zone} {t.cron}"
+        let at = next(t.cron, now, zone)?
+        match old.get(t.name) {
+            none => {
+                match db.exec("insert into astra_schedule(name, cron, at) values(?, ?, ?)", [t.name, want, at]) {
+                    ok(_) => {}
+                    // Boshqa server ulgurgan.
+                    err(e) => {
+                        if e.code != sql.DUPLICATE { return err(e) }
+                    }
+                }
+            }
+            some(r) => {
+                if r.cron != want {
+                    db.exec("update astra_schedule set cron = ?, at = ? where name = ? and cron = ?", [want, at, t.name, r.cron])?
+                } else if r.at <= now {
+                    db.tx(fn(d: sql.Db, r: Row) -> Result[void] {
+                        // Eski vaqtni faqat bitta server o'zgartira oladi.
+                        if d.exec("update astra_schedule set at = ? where name = ? and at = ?", [at, r.name, r.at])? > 0 {
+                            queue.push(d, r.name, json.Json.null)?
+                        }
+                        return ok()
+                    }, r)?
+                }
+            }
+        }
+    }
+    return ok()
+}

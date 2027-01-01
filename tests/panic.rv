@@ -1,0 +1,67 @@
+// Panic bo'lgan ish ishchini o'ldirmaydi. Panic paytida band xotira qaytmaydi, shuning uchun oqish bu yerda tekshirilmaydi (run.sh).
+import astra/cache
+import astra/env
+import astra/migrate
+import astra/queue
+import crypto
+import fs
+import json
+import os
+import sql
+
+struct Count { n: int }
+
+fn boss(db: sql.Db, handlers: List[queue.Handler]) -> Result[queue.Boss] {
+    return ok(queue.Boss(
+        db: db,
+        cache: cache.memory(),
+        env: env.parse("A=1")?,
+        handlers: handlers,
+        queues: ["default"],
+        threads: 4,
+        once: true,
+        log: false,
+        skip: []
+    ))
+}
+
+fn idle(now: int) -> Result[void] { return ok() }
+
+fn count(db: sql.Db, table: str) -> Result[int] {
+    let r: List[Count] = db.select("select count(*) as n from {table}", [])?
+    return ok(r[0].n)
+}
+
+fn main() -> Result[void] {
+    let url = os.env("SQL_URL").or_else("sqlite::memory:")
+    let db = sql.open(url)?
+    for t in ["astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache"] { db.exec("drop table if exists {t}", [])? }
+    let dir = "/tmp/astra-panic-{crypto.token()}"
+    fs.mkdir(dir)?
+    migrate.up(db, url, dir)?
+    let b = boss(db, [
+        queue.Handler(name: "panic", run: fn(j: queue.Job, data: json.Json) -> Result[void] {
+            let l: List[int] = []
+            // Ochiq qolgan tranzaksiya bekor bo'ladi.
+            return j.db.tx(fn(d: sql.Db, x: int) -> Result[void] {
+                queue.push(d, "yaxshi", {})?
+                print(l[x])
+                return ok()
+            }, j.tries)
+        }),
+        queue.Handler(name: "yaxshi", run: fn(j: queue.Job, data: json.Json) -> Result[void] {
+            print("bajarildi")
+            return ok()
+        })
+    ])?
+    queue.job("panic", 1).tries(1).push(db)?
+    queue.work(b, idle)?
+    print("qoldi", count(db, "astra_jobs")?)
+    for f in queue.failed(db)? { print(f.name, f.most, f.error, f.data) }
+    queue.push(db, "yaxshi", {})?
+    queue.work(b, idle)?
+    print("qoldi", count(db, "astra_jobs")?, count(db, "astra_failed")?)
+    fs.remove(dir)?
+    db.close()
+    return ok()
+}

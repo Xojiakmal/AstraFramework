@@ -5,6 +5,7 @@ import astra/auth
 import astra/migrate
 import astra/orm
 import astra/test
+import astra/text
 import crypto
 import fs
 import http
@@ -61,7 +62,7 @@ fn build() -> Result[app.App] {
 }
 
 fn attempt(base: str, ip: str, email: str, password: str) -> Result[http.Response] {
-    return http.request("POST", "{base}/login", {"X-Forwarded-For": ip, "Content-Type": "application/x-www-form-urlencoded"}, "email={app.escape(email)}&password={password}", 10.0)
+    return http.request("POST", "{base}/login", {"X-Forwarded-For": ip, "Content-Type": "application/x-www-form-urlencoded"}, "email={text.escape(email)}&password={password}", 10.0)
 }
 
 fn some_codes(base: str, from: int, n: int, ip: fn(int) -> str, email: fn(int) -> str, out: Channel[int]) {

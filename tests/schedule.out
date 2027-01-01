@@ -1,0 +1,36 @@
+* * * * *: 2027-01-01 00:01:00
+*/15 * * * *: 2027-01-01 00:15:00
+0 3 * * *: 2027-01-01 03:00:00
+30 9 * * 1-5: 2027-01-01 09:30:00
+0 0 * * 0: 2027-01-03 00:00:00
+0 0 * * 7: 2027-01-03 00:00:00
+0 0 29 2 *: 2028-02-29 00:00:00
+0 12 13 * 5: 2027-01-01 12:00:00
+5,50 8-10/2 1 */3 *: 2027-01-01 08:05:00
+0 0 31 * *: 2027-01-31 00:00:00
+@hourly: 2027-01-01 01:00:00
+@daily: 2027-01-02 00:00:00
+@weekly: 2027-01-04 00:00:00
+@monthly: 2027-02-01 00:00:00
+59 23 31 12 *: 2027-12-31 23:59:00
+0 3 * * *: 2027-01-02 03:00:00
+0 3 * * *: 2027-01-01 03:00:00
+0 0 * * *: 2027-01-02 00:00:00
+jadval beshta qismdan iborat bo'lsin (daqiqa soat kun oy hafta-kuni): ``
+jadval beshta qismdan iborat bo'lsin (daqiqa soat kun oy hafta-kuni): `* * * *`
+jadval noto'g'ri: `60` (0 dan 59 gacha)
+jadval noto'g'ri: `24` (0 dan 23 gacha)
+jadval noto'g'ri: `0` (1 dan 31 gacha)
+jadval noto'g'ri: `*/0` (0 dan 59 gacha)
+jadval noto'g'ri: `5-1` (0 dan 59 gacha)
+jadval noto'g'ri: `a` (0 dan 59 gacha)
+jadval noto'g'ri: `1-2-3` (0 dan 59 gacha)
+jadval noto'g'ri: `-1` (0 dan 59 gacha)
+jadval hech qachon kelmaydi: `0 0 30 2 *`
+jadval noto'g'ri: `1,,2` (0 dan 59 gacha)
+birinchi marta []
+bir daqiqa ["har daqiqa"]
+uch soat ["har daqiqa", "har soat"]
+sakkiz server ["har daqiqa", "har soat"]
+o'zgardi []
+yangi vaqtda ["har soat"]

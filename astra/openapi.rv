@@ -1,0 +1,256 @@
+// API hujjati: yo'llardan OpenAPI 3.1 tavsifi va tashqi fayllarsiz ko'rish sahifasi yasaladi.
+import astra/text
+import json
+
+struct Op {
+    method: str
+    path: str
+    status: int
+    about: str
+    user: bool
+    roles: List[str]
+    query: Option[json.Type]
+    input: Option[json.Type]
+    output: Option[json.Type]
+}
+
+fn _object(data: json.Json) -> Map[str, json.Json] { return data.as_map().or_else({}) }
+
+// `orm.Page[Post]` kabi nom hujjatda `orm.Page_Post` bo'ladi.
+fn _name(s: str) -> str {
+    var out = ""
+    for c in s.chars() { out += if "[], ".contains(c) { "_" } else { c } }
+    while out.ends_with("_") { out = out.slice(0, out.len - 1) }
+    return out.replace("__", "_")
+}
+
+// Struct'lar `all` ga yig'iladi, o'rnida havolasi qoladi.
+fn _schema(t: json.Type, inout all: Map[str, json.Json]) -> json.Json {
+    match t {
+        json => return json.Json.map({})
+        bool => return {"type": "boolean"}
+        int => return {"type": "integer", "format": "int64"}
+        float => return {"type": "number"}
+        str => return {"type": "string"}
+        choice(names) => return {"type": "string", "enum": names}
+        list(x) => return {"type": "array", "items": _schema(x, &all)}
+        map(x) => return {"type": "object", "additionalProperties": _schema(x, &all)}
+        option(x) => return {"anyOf": [_schema(x, &all), {"type": "null"}]}
+        ref(name) => return {"$ref": "#/components/schemas/{_name(name)}"}
+        object(name, fields) => {
+            var props: Map[str, json.Json] = {}
+            var need: List[str] = []
+            for f in fields {
+                props[f.name] = _schema(f.type, &all)
+                match f.type {
+                    option(_) => {}
+                    _ => need.push(f.name)
+                }
+            }
+            var body: Map[str, json.Json] = {"type": "object", "properties": props}
+            if need.len > 0 { body["required"] = need }
+            // Ikki moduldagi bir xil nomli struct'lar aralashmaydi.
+            var id = _name(name)
+            var n = 1
+            while all.has(id) and json.encode(all[id]) != json.encode(body) {
+                n += 1
+                id = "{_name(name)}{n}"
+            }
+            all[id] = body
+            return {"$ref": "#/components/schemas/{id}"}
+        }
+    }
+}
+
+// `/posts/:id` dagi nomlar.
+fn _params(path: str) -> List[str] {
+    var out: List[str] = []
+    for p in path.split("/") {
+        if p.starts_with(":") or p.starts_with("*") and p.len > 1 { out.push(p.slice(1, p.len)) }
+    }
+    return out
+}
+
+fn _path(path: str) -> str {
+    var out: List[str] = []
+    for p in path.split("/") { out.push(if p.starts_with(":") or p.starts_with("*") and p.len > 1 { "\{{p.slice(1, p.len)}\}" } else { p }) }
+    return out.join("/")
+}
+
+// HTML sahifalar kirmaydi: JSON qaytaradigan, o'chiradigan yoki izohi yozilgan yo'llar.
+fn _listed(ops: List[Op]) -> List[Op] {
+    var out: List[Op] = []
+    for o in ops {
+        if o.output.is_some() or o.status == 204 or o.about != "" { out.push(o) }
+    }
+    return out
+}
+
+fn _content(s: json.Json) -> json.Json { return {"application/json": {"schema": s}} }
+
+fn _fields(t: Option[json.Type]) -> List[json.Field] {
+    match t {
+        some(x) => {
+            match x {
+                object(_, fields) => return fields
+                _ => return []
+            }
+        }
+        none => return []
+    }
+}
+
+fn spec(name: str, ops: List[Op]) -> str {
+    // Xato javobi hamma yo'lda bir xil. `Error` nomi Raven'da band, ilova struct'i bilan to'qnashmaydi.
+    var all: Map[str, json.Json] = {"Error": {"type": "object", "required": ["error"], "properties": {
+        "error": {"type": "string"},
+        "fields": {"type": "object", "additionalProperties": {"type": "string"}}
+    }}}
+    var paths: Map[str, json.Json] = {}
+    let bad = fn(text: str) -> json.Json { return {"description": text, "content": _content({"$ref": "#/components/schemas/Error"})} }
+    for o in _listed(ops) {
+        var params: List[json.Json] = []
+        for p in _params(o.path) { params.push({"name": p, "in": "path", "required": true, "schema": {"type": "string"}}) }
+        for f in _fields(o.query) {
+            var inner = f.type
+            var need = true
+            match f.type {
+                option(x) => {
+                    inner = x
+                    need = false
+                }
+                _ => {}
+            }
+            params.push({"name": f.name, "in": "query", "required": need, "schema": _schema(inner, &all)})
+        }
+        var good: Map[str, json.Json] = {"description": "Bajarildi"}
+        match o.output {
+            some(t) => {
+                match t {
+                    option(x) => good["content"] = _content(_schema(x, &all))
+                    _ => good["content"] = _content(_schema(t, &all))
+                }
+            }
+            none => {}
+        }
+        var answers: Map[str, json.Json] = {"{o.status}": good}
+        match o.output {
+            some(t) => {
+                match t {
+                    option(_) => answers["204"] = {"description": "Yo'q"}
+                    _ => {}
+                }
+            }
+            none => {}
+        }
+        if o.query.is_some() or o.input.is_some() { answers["422"] = bad("Ma'lumotlar noto'g'ri") }
+        if o.user { answers["401"] = bad("Kirilmagan") }
+        if o.roles.len > 0 { answers["403"] = bad("Ruxsat yo'q: {o.roles.join(", ")}") }
+        answers["default"] = bad("Xato")
+        var op: Map[str, json.Json] = {"responses": answers}
+        if o.about != "" { op["summary"] = o.about }
+        if params.len > 0 { op["parameters"] = params }
+        match o.input {
+            some(t) => op["requestBody"] = {"required": true, "content": _content(_schema(t, &all))}
+            none => {}
+        }
+        if o.user { op["security"] = [{"token": json.Json.list([])}, {"cookie": json.Json.list([])}] }
+        let at = _path(o.path)
+        var here = _object(paths.get_or(at, json.Json.null))
+        here[o.method.lower()] = op
+        paths[at] = here
+    }
+    return _finish(name, paths, all)
+}
+
+fn _finish(name: str, paths: Map[str, json.Json], all: Map[str, json.Json]) -> str {
+    return json.encode({
+        "openapi": "3.1.0",
+        "info": {"title": name, "version": "1.0.0"},
+        "paths": paths,
+        "components": {
+            "schemas": all,
+            "securitySchemes": {
+                "token": {"type": "http", "scheme": "bearer"},
+                "cookie": {"type": "apiKey", "in": "cookie", "name": "astra"}
+            }
+        }
+    })
+}
+
+// ---- Sahifa ----
+
+// So'rov tanasi uchun namuna.
+fn _sample(t: json.Type) -> json.Json {
+    match t {
+        bool => return false
+        int => return 0
+        float => return 0.0
+        str => return ""
+        choice(names) => return names.get(0).or_else("")
+        list(x) => return [_sample(x)]
+        object(_, fields) => {
+            var out: Map[str, json.Json] = {}
+            for f in fields { out[f.name] = _sample(f.type) }
+            return json.Json.map(out)
+        }
+        map(_) => return json.Json.map({})
+        _ => return json.Json.null
+    }
+}
+
+// Tipning qisqa yozuvi: `{title: str, tags: [str]}`.
+fn _short(t: json.Type) -> str {
+    match t {
+        json => return "json"
+        bool => return "bool"
+        int => return "int"
+        float => return "float"
+        str => return "str"
+        choice(names) => return names.join(" | ")
+        list(x) => return "[{_short(x)}]"
+        map(x) => return "\{str: {_short(x)}\}"
+        option(x) => return "{_short(x)}?"
+        ref(name) => return name
+        object(_, fields) => {
+            var out: List[str] = []
+            for f in fields { out.push("{f.name}: {_short(f.type)}") }
+            return "\{{out.join(", ")}\}"
+        }
+    }
+}
+
+fn _inputs(kind: str, names: List[str]) -> str {
+    var out = ""
+    for n in names { out += "<label>{text.html(n)} <input name=\"{text.html(n)}\" data-in=\"{kind}\"></label>" }
+    return out
+}
+
+let _STYLE = "body\{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem;color:#1d2433;background:#fff\}details\{border:1px solid #d5dae3;border-radius:6px;margin:.5rem 0\}summary\{padding:.6rem .8rem;cursor:pointer\}summary b\{display:inline-block;width:4.5rem\}form\{padding:0 .8rem .8rem\}label\{display:block;margin:.4rem 0\}input,textarea\{font:14px/1.5 ui-monospace,monospace;padding:.35rem;border:1px solid #98a2b3;border-radius:4px;background:#fff;color:inherit\}textarea\{display:block;width:100%;box-sizing:border-box;min-height:8rem\}button\{font:inherit;padding:.35rem .9rem;border:0;border-radius:4px;background:#1f5fbf;color:#fff;cursor:pointer\}output\{display:block;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 ui-monospace,monospace;margin-top:.6rem\}code\{font:14px ui-monospace,monospace;overflow-wrap:anywhere\}small\{color:#566074\}"
+
+let _SCRIPT = "document.querySelectorAll('textarea').forEach(t=>t.value=JSON.stringify(JSON.parse(t.value),null,2));document.querySelectorAll('form').forEach(f=>f.onsubmit=async e=>\{e.preventDefault();let u=f.dataset.path;const q=new URLSearchParams();f.querySelectorAll('input').forEach(i=>\{if(i.dataset.in=='path')u=u.replace('\{'+i.name+'\}',()=>encodeURIComponent(i.value));else if(i.value!='')q.append(i.name,i.value)\});const h=\{Accept:'application/json'\},k=document.getElementById('token').value.trim(),b=f.querySelector('textarea'),o=f.querySelector('output');if(k)h.Authorization='Bearer '+k;if(b)h['Content-Type']='application/json';try\{const r=await fetch(u+(q.size?'?'+q:''),\{method:f.dataset.method,headers:h,body:b?b.value:undefined\});let s=await r.text();try\{s=JSON.stringify(JSON.parse(s),null,2)\}catch\{\}o.textContent=r.status+'\\n'+s\}catch(x)\{o.textContent=x\}\})"
+
+// Yo'llar ro'yxati, har birini shu yerdan sinab ko'rsa bo'ladi.
+fn page(name: str, ops: List[Op], file: str) -> str {
+    var out = ""
+    for o in _listed(ops) {
+        var names: List[str] = []
+        for f in _fields(o.query) { names.push(f.name) }
+        var body = ""
+        var sent = ""
+        match o.input {
+            some(t) => {
+                body = "<textarea aria-label=\"JSON\" spellcheck=\"false\">{text.html(json.encode(_sample(t)))}</textarea>"
+                sent = "<p>Yuboriladi: <code>{text.html(_short(t))}</code></p>"
+            }
+            none => {}
+        }
+        let got = match o.output {
+            some(t) => "<p>Qaytadi: {o.status} <code>{text.html(_short(t))}</code></p>"
+            none => if o.status == 204 { "<p>Qaytadi: 204</p>" } else { "" }
+        }
+        let who = if o.roles.len > 0 { " <small>rol: {text.html(o.roles.join(", "))}</small>" } else if o.user { " <small>kirganlar uchun</small>" } else { "" }
+        out += "<details><summary><b>{o.method}</b> <code>{text.html(_path(o.path))}</code> {text.html(o.about)}{who}</summary><form data-method=\"{o.method}\" data-path=\"{text.html(_path(o.path))}\">{sent}{got}{_inputs("path", _params(o.path))}{_inputs("query", names)}{body}<button>Yuborish</button><output></output></form></details>"
+    }
+    return "<!doctype html><html lang=\"uz\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{text.html(name)} API</title><style>{_STYLE}</style><h1>{text.html(name)} API</h1><p><a href=\"{text.html(file)}\">OpenAPI fayli</a></p><label>Token (shart emas, kirgan bo'lsangiz cookie ishlatiladi) <input id=\"token\" type=\"password\" autocomplete=\"off\"></label>{out}<script>{_SCRIPT}</script></html>"
+}
