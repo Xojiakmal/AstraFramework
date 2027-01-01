@@ -1,0 +1,218 @@
+// `make:client ts`: yo'llardan bitta TypeScript fayli yasaydi. Tashqi paketsiz, faqat `fetch`.
+// Har yo'l `Routes` tipida turadi: manzil, parametr, tana va javob kompilyatsiyada tekshiriladi.
+import astra/openapi
+import json
+
+struct Types {
+    // Nomi va yozuvi, qo'shilgan tartibda.
+    names: List[str]
+    bodies: List[str]
+    // Struct'ning to'liq nomi -> TypeScript'dagi nomi.
+    known: Map[str, str]
+}
+
+// `orm.Page[post.Post]` -> `PagePost`.
+fn _name(full: str) -> str {
+    var out = ""
+    for part in full.replace("]", "").replace(",", "[").split("[") {
+        let bits = part.trim().split(".")
+        out += bits[bits.len - 1]
+    }
+    return out
+}
+
+// TypeScript'da band yoki fayl o'zi ishlatadigan nomlar.
+let _TAKEN = "Routes Route Args Options ApiError Client Array Record Promise Error Date Map Set Object String Number Boolean Request Response Headers Partial Omit Pick"
+
+fn _key(name: str) -> str {
+    for i in 0..name.len {
+        let c = name.byte(i)
+        if not ((c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95 or (i > 0 and c >= 48 and c <= 57)) { return json.encode(name) }
+    }
+    return if name == "" { "\"\"" } else { name }
+}
+
+fn _option(t: json.Type) -> bool {
+    match t {
+        option(_) => return true
+        _ => return false
+    }
+}
+
+// Ichida ixtiyoriy maydon bormi: yuboriladigan va qaytadigan ko'rinishi farq qiladi. O'ziga havola qilgan tip ham shunday hisoblanadi.
+fn _loose(t: json.Type) -> bool {
+    match t {
+        option(_) => return true
+        ref(_) => return true
+        list(x) => return _loose(x)
+        map(x) => return _loose(x)
+        object(_, fields) => {
+            for f in fields {
+                if _loose(f.type) { return true }
+            }
+            return false
+        }
+        _ => return false
+    }
+}
+
+// `send`: yuboriladigan tip, unda ixtiyoriy maydonni tashlab ketsa bo'ladi. Javobda esa u doim bor, qiymati `null` bo'lishi mumkin.
+fn Types.of(inout self, t: json.Type, send: bool) -> str {
+    match t {
+        json => return "unknown"
+        bool => return "boolean"
+        int => return "number"
+        float => return "number"
+        str => return "string"
+        choice(names) => {
+            var out: List[str] = []
+            for n in names { out.push(json.encode(n)) }
+            return out.join(" | ")
+        }
+        list(x) => return "Array<{self.of(x, send)}>"
+        map(x) => return "Record<string, {self.of(x, send)}>"
+        option(x) => return "{self.of(x, send)} | null"
+        // O'ziga havola faqat o'z ichida uchraydi, shuning uchun nomi allaqachon tanlangan.
+        ref(name) => return self.known.get("{name} {send}").or_else("unknown")
+        object(name, fields) => {
+            let input = send and _loose(t)
+            let id = "{name} {input}"
+            match self.known.get(id) {
+                some(n) => return n
+                none => {}
+            }
+            let base = "{_name(name)}{if input { "Input" } else { "" }}"
+            var n = 1
+            var out = base
+            while self.names.contains(out) or _TAKEN.split(" ").contains(out) {
+                n += 1
+                out = "{base}{n}"
+            }
+            self.known[id] = out
+            self.names.push(out)
+            self.bodies.push("")
+            let at = self.names.len - 1
+            var body = "export interface {out} \{\n"
+            for f in fields { body += "  {_key(f.name)}{if input and _option(f.type) { "?" } else { "" }}: {self.of(f.type, send)};\n" }
+            self.bodies[at] = "{body}\}\n"
+            return out
+        }
+    }
+}
+
+// Tashlab ketib bo'lmaydigan maydoni bormi.
+fn _needed(t: json.Type) -> bool {
+    match t {
+        object(_, fields) => {
+            for f in fields {
+                if not _option(f.type) { return true }
+            }
+            return false
+        }
+        _ => return true
+    }
+}
+
+// Hamma yo'l uchun bitta TypeScript fayli.
+fn file(name: str, ops: List[openapi.Op]) -> str {
+    var t = Types(names: [], bodies: [], known: {})
+    var routes = ""
+    for o in openapi.listed(ops) {
+        var parts: List[str] = []
+        let params = openapi.path_names(o.path)
+        if params.len > 0 {
+            var names: List[str] = []
+            for p in params { names.push("{_key(p)}: string | number") }
+            parts.push("params: \{ {names.join("; ")} \}")
+        }
+        match o.query {
+            some(q) => parts.push("query{if _needed(q) { "" } else { "?" }}: {t.of(q, true)}")
+            none => {}
+        }
+        match o.input {
+            some(b) => parts.push("body: {t.of(b, true)}")
+            none => {}
+        }
+        let got = match o.output {
+            some(r) => t.of(r, false)
+            none => if o.status == 204 { "null" } else { "unknown" }
+        }
+        parts.push("result: {got}")
+        // Izoh ichida `*/` bo'lsa, TypeScript izohi yopilib qolmasin.
+        if o.about != "" { routes += "  /** {o.about.replace("*/", "* /").replace("\n", " ")} */\n" }
+        routes += "  {json.encode("{o.method} {o.path}")}: \{ {parts.join("; ")} \};\n"
+    }
+    return "// {name.replace("\n", " ")}: `astra make:client ts` yasagan, qo'lda o'zgartirmang.\n\n{t.bodies.join("\n")}\nexport interface Routes \{\n{routes}\}\n\n{_RUN}"
+}
+
+let _RUN = """
+export class ApiError extends Error {
+  readonly status: number;
+  /** Maydon nomi va xatosi (422). */
+  readonly fields: Record<string, string>;
+  constructor(status: number, message: string, fields: Record<string, string>) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.fields = fields;
+  }
+}
+
+export interface Options {
+  /** Server manzili: `https://sayt.uz`. Berilmasa, shu saytning o'zi. */
+  url?: string;
+  /** API kaliti yoki uni beradigan funksiya. Berilmasa, brauzer cookie'si ishlatiladi. */
+  token?: string | (() => string | undefined | Promise<string | undefined>);
+  headers?: Record<string, string>;
+  credentials?: RequestCredentials;
+  fetch?: typeof fetch;
+}
+
+export type Route = keyof Routes;
+type Extra = { signal?: AbortSignal; headers?: Record<string, string> };
+export type Args<K extends Route> = Omit<Routes[K], "result"> & Extra;
+type Rest<K extends Route> = Record<never, never> extends Omit<Routes[K], "result"> ? [args?: Args<K>] : [args: Args<K>];
+export type Client = <K extends Route>(route: K, ...rest: Rest<K>) => Promise<Routes[K]["result"]>;
+
+/** `const api = connect(); await api("GET /yo'l/:id", { params: { id: 1 } })`. Xato javobda `ApiError`. */
+export function connect(options: Options = {}): Client {
+  return async (route, ...rest) => {
+    const args = (rest[0] ?? {}) as Extra & { params?: Record<string, string | number>; query?: object; body?: unknown };
+    const at = route.indexOf(" ");
+    const path = route.slice(at + 1).split("/").map((part) => {
+      const value = () => String(args.params?.[part.slice(1)] ?? "");
+      if (part.startsWith(":")) return encodeURIComponent(value());
+      return part.startsWith("*") && part.length > 1 ? value().split("/").map(encodeURIComponent).join("/") : part;
+    }).join("/");
+    const query = new URLSearchParams();
+    for (const [name, value] of Object.entries(args.query ?? {})) {
+      if (value !== undefined && value !== null) query.append(name, String(value));
+    }
+    const headers: Record<string, string> = { Accept: "application/json", ...options.headers, ...args.headers };
+    const token = typeof options.token === "function" ? await options.token() : options.token;
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const init: RequestInit = { method: route.slice(0, at), headers };
+    if (args.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(args.body);
+    }
+    if (args.signal) init.signal = args.signal;
+    if (options.credentials) init.credentials = options.credentials;
+    const search = query.toString();
+    const url = (options.url ?? "").replace(/\/$/, "") + path + (search ? "?" + search : "");
+    const res = await (options.fetch ?? fetch)(url, init);
+    const text = await res.text();
+    let data: unknown = null;
+    try {
+      data = text === "" ? null : JSON.parse(text);
+    } catch {
+      if (res.ok) throw new ApiError(res.status, "Javob JSON emas", {});
+    }
+    if (!res.ok) {
+      const bad = (data ?? {}) as { error?: string; fields?: Record<string, string> };
+      throw new ApiError(res.status, bad.error ?? res.statusText, bad.fields ?? {});
+    }
+    return data as never;
+  };
+}
+"""

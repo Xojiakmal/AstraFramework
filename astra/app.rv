@@ -15,6 +15,7 @@ import astra/schedule
 import astra/storage
 import astra/text
 import astra/totp
+import astra/typescript
 import astra/watch
 import crypto
 import fs
@@ -820,8 +821,7 @@ fn _error(r: web.Req, code: int, message: str, login: str, view: str) -> Result[
 
 // ---- Ishga tushirish ----
 
-fn App._docs(self) -> List[str] {
-    if self._docs_at == "" { return [] }
+fn App._ops(self) -> List[openapi.Op] {
     var ops: List[openapi.Op] = []
     for r in self._routes {
         ops.push(openapi.Op(
@@ -837,6 +837,12 @@ fn App._docs(self) -> List[str] {
             output: r.output
         ))
     }
+    return ops
+}
+
+fn App._docs(self) -> List[str] {
+    if self._docs_at == "" { return [] }
+    let ops = self._ops()
     return [openapi.spec(self.name, ops), openapi.page(self.name, ops, self._docs_at)]
 }
 
@@ -1097,6 +1103,13 @@ fn App.call(self, name: str, rest: List[str]) -> Result[void] {
             return ok()
         }
         "make:migration" => return self._make(rest)
+        "make:client" => {
+            if rest.len == 0 or rest.len > 2 or rest[0] != "ts" { return err("foydalanish: make:client ts [FAYL]") }
+            let path = rest.get(1).or_else("client.ts")
+            fs.write(path, typescript.file(self.name, self._ops()))?
+            print("+ {path}")
+            return ok()
+        }
         "seed" => return self._fill(rest)
         "routes" => {
             for r in self._routes { print("{r.method}{" ".repeat(6 - r.method.len)} {r.path}{if r.roles.len > 0 { "  [{r.roles.join(", ")}]" } else if r.user { "  [kirgan]" } else { "" }}{if r.scopes.len > 0 { "  <{r.scopes.join(", ")}>" } else { "" }}{if r.about == "" { "" } else { "  {r.about}" }}") }
@@ -1121,7 +1134,7 @@ fn App.call(self, name: str, rest: List[str]) -> Result[void] {
             return ok()
         }
         _ => {
-            print("Buyruqlar: serve, migrate, rollback, status, make:migration [nom] [--yes] [--empty], seed [SON], routes,")
+            print("Buyruqlar: serve, migrate, rollback, status, make:migration [nom] [--yes] [--empty], make:client ts [FAYL], seed [SON], routes,")
             print("  work [--queue a,b] [--threads N] [--limit SONIYA] [--once], schedule, failed, retry ID|all, forget ID|all")
             for c in self._commands { print("  {c.name}  {c.about}") }
             return err("noma'lum buyruq: {name}")

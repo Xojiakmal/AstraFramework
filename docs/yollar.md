@@ -277,3 +277,21 @@ Matnli javoblar o'zi siqiladi (gzip), cookie'li so'rovniki esa yo'q: siqilgan ja
 ## Hujjat
 
 `a.docs("/docs")` hamma JSON yo'lini ko'rsatadigan va shu yerdan sinab ko'radigan sahifani ochadi, `/docs/openapi.json` boshqa dasturlar uchun. Yangi loyihada u faqat `astra serve` da ochiq (`if a.dev`). Serverda ochib, lekin yopiq qilish uchun uni `need_user()` li guruh ichida chaqiring.
+
+### TypeScript mijoz
+
+`astra make:client ts web/api.ts` shu yo'llardan bitta tipli fayl yasaydi, tashqi paket kerak emas. Yo'llar o'zgarsa, qayta yurgiziladi: moslashmagan joyni `tsc` ko'rsatadi.
+
+```ts
+import { ApiError, connect } from "./api";
+
+const api = connect({ url: "https://sayt.uz", token: () => localStorage.getItem("key") ?? undefined });
+const post = await api("GET /api/posts/:id", { params: { id: 7 } });
+try {
+  await api("POST /api/posts", { body: { title: "Yangi", body: "Matn" } });
+} catch (e) {
+  if (e instanceof ApiError && e.status === 422) console.log(e.fields.title);
+}
+```
+
+Saytning o'zida `url` va `token` shart emas: brauzer cookie'si ishlatiladi. Faylga OpenAPI'dagi kabi JSON qaytaradigan, o'chiradigan yoki `a.doc` bilan izohlangan yo'llar tushadi. Raven'dagi `int` 64 bitli, JavaScript'da esa 2^53 dan katta son aniqligini yo'qotadi.

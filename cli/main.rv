@@ -16,6 +16,7 @@ fn _help() -> Result[void] {
         "  astra make:handler NOM          sahifa",
         "  astra make:job NOM              fonda bajariladigan ish",
         "  astra make:migration            modellardagi o'zgarishni migratsiyaga yozish",
+        "  astra make:client ts [FAYL]     API uchun tipli TypeScript mijoz",
         "  astra migrate | rollback | status",
         "  astra seed [SON]                sinov ma'lumoti (`a.seed`)",
         "  astra work                      navbat va jadval ishchisi",
@@ -34,7 +35,7 @@ fn _help() -> Result[void] {
 let _KEYWORDS = "fn struct enum let var if else while for in match return break continue and or not true false inout self import extern spawn ok err some none print input args str int float bool min max channel panic"
 
 // Standart va Astra modullari hamda tayyor fayllardagi nomlar: loyiha moduli ular bilan to'qnashmasin.
-let _TAKEN = "fs os json http sqlite sql crypto web memo smtp again app auth cache check date decimal env lang mail migrate openapi orm queue schedule seed test text totp watch main site build me index show create update delete add run push table data start"
+let _TAKEN = "fs os json http sqlite sql crypto web memo smtp again app auth cache check date decimal env lang mail migrate oauth openapi orm queue schedule seed storage live test text totp typescript watch main site account home profile social build me index show create update delete add run push table data start"
 
 fn _raven() -> str { return os.env("RAVEN").or_else("raven") }
 

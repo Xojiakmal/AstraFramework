@@ -108,9 +108,42 @@ fn add(a: app.App) -> Result[app.App] {
 | `totp.enabled`, `left`, `codes`, `disable` | holati, qolgan zaxira kodlar, yangilari, o'chirish |
 
 - Har kod bir marta ishlaydi. Kalit bazada `APP_KEY` bilan shifrlangan, zaxira kodlar xeshlangan.
-- `c.login` ikkinchi bosqichni o'zi so'ramaydi: uni `handlers/account.rv` dagi `_enter` qiladi. Yangi kirish yo'li qo'shsangiz, u ham `_enter` orqali o'tsin.
+- `c.login` ikkinchi bosqichni o'zi so'ramaydi: uni `handlers/account.rv` dagi `enter` qiladi. Yangi kirish yo'li qo'shsangiz, u ham `enter` orqali o'tsin.
 - API kalitlar kodsiz ishlaydi.
 - QR rasm chizilmaydi: telefonda `url` havolasi ochiladi, kompyuterda kalit qo'lda yoziladi.
+
+## Google va GitHub bilan kirish
+
+`.env` ga kalitlar yozilsa, kirish sahifasida tugmasi chiqadi: `handlers/social.rv`.
+
+| Provayder | `.env` | Ro'yxatdan o'tkazish joyi va qaytish manzili |
+|---|---|---|
+| Google | `GOOGLE_ID`, `GOOGLE_SECRET` | Google Cloud Console, `APP_URL/auth/google/callback` |
+| GitHub | `GITHUB_ID`, `GITHUB_SECRET` | Settings, Developer settings, OAuth Apps, `APP_URL/auth/github/callback` |
+
+- Birinchi kirishda parolsiz hisob ochiladi. Parolni keyin "parolni tiklash" orqali qo'yadi.
+- Email boshqa hisobda bo'lsa, unga o'zi ulanmaydi (409): odam avval parol bilan kiradi, keyin `/account` sahifasida ulaydi. Provayder tasdiqlamagan email bilan hisob ochilmaydi va ulanmaydi.
+- Parolsiz odamning oxirgi hisobi uzilmaydi. Ikki bosqichli kirish yoqilgan bo'lsa, bu yo'lda ham kod so'raladi.
+- Provayder tokeni saqlanmaydi: faqat raqami xeshlanib, email bilan birga yoziladi.
+
+OpenID Connect biladigan boshqa provayder `oauth.provider` bilan qo'shiladi, kaliti `.env` da `NOM_ID` va `NOM_SECRET`:
+
+```raven
+import astra/app
+import astra/oauth
+import web
+
+fn _keycloak(c: app.Ctx) -> Result[oauth.Provider] {
+    let at = "https://id.sayt.uz/realms/asosiy/protocol/openid-connect"
+    var p = oauth.provider(c.settings(), "keycloak", "{at}/auth", "{at}/token", "{at}/userinfo")?
+    p.issuer = "https://id.sayt.uz/realms/asosiy"
+    return ok(p)
+}
+
+fn start(c: app.Ctx) -> Result[web.Reply] { return oauth.start(c, _keycloak(c)?, c.next("/")) }
+```
+
+Qaytish yo'li `handlers/social.rv` dagi `back` kabi yoziladi: `oauth.finish`, yangi odam uchun `oauth.register`, keyin `account.enter`.
 
 ## Imzolangan havola
 

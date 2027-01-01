@@ -38,7 +38,7 @@ fn count(db: sql.Db, table: str) -> Result[int] {
 fn main() -> Result[void] {
     let url = os.env("SQL_URL").or_else("sqlite::memory:")
     let db = sql.open(url)?
-    for t in ["astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_verified", "astra_totp", "astra_codes", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache", "astra_messages", "astra_limits"] { db.exec("drop table if exists {t}", [])? }
+    for t in ["astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_verified", "astra_totp", "astra_codes", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache", "astra_messages", "astra_limits", "astra_accounts", "astra_oauth"] { db.exec("drop table if exists {t}", [])? }
     let dir = "/tmp/astra-panic-{crypto.token()}"
     fs.mkdir(dir)?
     migrate.up(db, url, dir)?

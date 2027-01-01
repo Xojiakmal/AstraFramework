@@ -92,6 +92,12 @@ fn _en(text: str) -> str {
         "`%` butun son bo'lishi kerak" => "`%` must be an integer"
         "`%` fayli tanlanmagan" => "No file chosen for `%`"
         "Faqat shu turdagi fayllar mumkin: %" => "Only these file types are allowed: %"
+        "Kirish eskirgan, qaytadan boshlang" => "This sign-in has expired, please start again"
+        "Provayder kirishga ruxsat bermadi" => "The provider did not allow the sign-in"
+        "Provayder javob bermadi, qayta urinib ko'ring" => "The provider did not respond, please try again"
+        "Provayderdagi emailingiz tasdiqlanmagan" => "Your email is not verified at the provider"
+        "Bu hisob boshqa foydalanuvchiga ulangan" => "This account is linked to another user"
+        "Avval parol qo'ying: bu hisob kirishning yagona yo'li" => "Set a password first: this account is your only way to sign in"
         _ => text
     }
 }
@@ -135,6 +141,12 @@ fn _ru(text: str) -> str {
         "`%` butun son bo'lishi kerak" => "`%` должно быть целым числом"
         "`%` fayli tanlanmagan" => "Не выбран файл `%`"
         "Faqat shu turdagi fayllar mumkin: %" => "Допустимы только файлы: %"
+        "Kirish eskirgan, qaytadan boshlang" => "Вход устарел, начните заново"
+        "Provayder kirishga ruxsat bermadi" => "Провайдер не разрешил вход"
+        "Provayder javob bermadi, qayta urinib ko'ring" => "Провайдер не ответил, попробуйте ещё раз"
+        "Provayderdagi emailingiz tasdiqlanmagan" => "Ваш email у провайдера не подтверждён"
+        "Bu hisob boshqa foydalanuvchiga ulangan" => "Этот аккаунт привязан к другому пользователю"
+        "Avval parol qo'ying: bu hisob kirishning yagona yo'li" => "Сначала задайте пароль: это единственный способ входа"
         _ => text
     }
 }

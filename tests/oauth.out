@@ -1,0 +1,43 @@
++ TMP/0001_create_users.json
+  users jadvali yaratiladi
+  users(email) indeksi qo'shiladi
+303 true http://localhost/auth/soxta/callback openid email profile men S256 43
+begona 400 400 400
+303 /maqola [User(id: 1, name: "Ali", email: "ali@sayt.uz")]
+qayta 400
+hisob 1 true
+/ 1
+/
+ikki oyna 303 303
++ kirish
+ali 409 false 1
+shubha 403 false 1
+kimsiz 502 false 1
+oauth soxta: http://HOST/user 401
+begona 502 false 1
+&iss=https://boshqa.uz 400
+&error=access_denied 400
+&iss=https://soxta.uz 303
+oauth soxta: token berilmadi: bad_verification_code
+pkce 502
+kech 400
+tozalandi 0
++ xatolar
+kirmagan 401
+chiqib ketgan 401
+shubha 403 0
+ali 303 1
+ali 303 1
+band 409
+github openid email profile 303
+["github gh@sayt.uz", "soxta ali@sayt.uz"]
+uzish false true true
+err(Error(message: "Avval parol qo'ying: bu hisob kirishning yagona yo'li", code: 400)) 1
+true
+303 1
+0
++ ulash
+3 ta o'tdi, 0 ta yiqildi
+ok
+[] err(Error(message: "Topilmadi", code: 404)) err(Error(message: "x: provayder manzili https bo'lsin: http://x.uz"))
+[Choice(name: "google", label: "Google")] https://oauth2.googleapis.com/token err(Error(message: "Topilmadi", code: 404))

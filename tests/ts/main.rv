@@ -1,0 +1,35 @@
+// TypeScript mijozi sinovi uchun server: `tests/ts.sh` yurgizadi.
+import astra/app
+import json
+import web
+
+enum Level { easy, hard }
+
+struct Tree { name: str, note: Option[str], kids: List[Tree] }
+
+struct Item { id: int, level: Level, tags: List[str], extra: Map[str, int], due: Option[str], any: json.Json }
+
+struct Edit { level: Level, due: Option[str], title: str }
+
+struct Find { q: str, page: Option[int] }
+
+struct Found { q: str, page: int }
+
+// Nomi TypeScript'dagi tayyor tip bilan bir xil.
+struct Record { n: float, ok: bool }
+
+fn build() -> Result[app.App] {
+    var a = app.open("sqlite::memory:")?
+    a.log = false
+    a.get("/items/:id", fn(c: app.Ctx) -> Result[Item] { return ok(Item(id: c.req.int("id")?, level: Level.hard, tags: ["a"], extra: {"x": 1}, due: none, any: {"k": [1]})) })
+    a.get_with("/find", fn(c: app.Ctx, f: Find) -> Result[Found] { return ok(Found(q: f.q, page: f.page.or_else(1))) })
+    a.doc("Ro'yxat */ izoh", 200)
+    a.post("/items", fn(c: app.Ctx, f: Edit) -> Result[Edit] { return if f.title == "" { web.fail(409, "nomi yo'q") } else { ok(f) } })
+    a.post("/tree", fn(c: app.Ctx, f: Tree) -> Result[Tree] { return ok(f) })
+    a.get("/record", fn(c: app.Ctx) -> Result[Option[Record]] { return ok(none) })
+    a.get("/files/:name/*rest", fn(c: app.Ctx) -> Result[List[str]] { return ok([c.req.arg("name")?, c.req.arg("rest")?, c.req.header("authorization").or_else("")]) })
+    a.delete("/items/:id", fn(c: app.Ctx) -> Result[void] { return ok() })
+    return ok(a)
+}
+
+fn main() -> Result[void] { return build()?.run() }

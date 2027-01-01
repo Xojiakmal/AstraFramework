@@ -37,6 +37,17 @@
 </form>
 {% end %}
 
+{% if social %}
+<h2>Google va GitHub</h2>
+<ul>
+{% for a in linked %}
+<li>{{ a.provider }} <span class="soft">{{ a.email }}</span>
+<form method="post" action="/auth/unlink/{{ a.id }}"><button class="link">Uzish</button></form></li>
+{% end %}
+</ul>
+<p>{% for s in social %}<a href="{{ s.url }}">{{ s.label }} hisobini ulash</a> {% end %}</p>
+{% end %}
+
 <h2>Qurilmalar</h2>
 <ul>
 {% for s in sessions %}

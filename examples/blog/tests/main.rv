@@ -17,7 +17,8 @@ fn main() -> Result[void] {
         test.case("ro'yxat va qidiruv", lists),
         test.case("izoh va xat", comments),
         test.case("haftalik xat", weekly),
-        test.case("API", api)
+        test.case("API", api),
+        test.case("Google va GitHub", social)
     ])
 }
 
@@ -158,4 +159,10 @@ fn api(t: test.Client) -> Result[void] {
     test.status(phone.delete("/api/posts/{p.id}")?, 204)?
     test.status(t.get("/api/posts/{p.id}")?, 404)?
     return test.has(t.get("/docs/openapi.json")?, "/api/posts/")
+}
+
+fn social(t: test.Client) -> Result[void] {
+    // Tugma faqat kaliti `.env` da bor provayder uchun chiqadi.
+    let on = t.page("/login")?.body.contains("/auth/google")
+    return test.status(t.page("/auth/google")?, if on { 303 } else { 404 })
 }

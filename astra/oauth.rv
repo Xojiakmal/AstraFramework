@@ -1,0 +1,279 @@
+// Boshqa sayt hisobi bilan kirish: Google va GitHub tayyor, boshqasi `oauth.provider` bilan.
+// Authorization code, PKCE (S256) va bir martalik `state`. Provayder tokeni saqlanmaydi, faqat odam kimligi olinadi.
+// Provayderda ro'yxatdan o'tkaziladigan qaytish manzili: APP_URL/auth/NOM/callback.
+import astra/app
+import astra/auth
+import astra/env
+import astra/orm
+import astra/text
+import bytes
+import crypto
+import http
+import json
+import sql
+import web
+
+// Odam provayder sahifasida shuncha soniya turishi mumkin.
+let _WAIT = 900
+
+struct Provider {
+    name: str
+    id: str
+    secret: str
+    authorize: str
+    token: str
+    // Odam haqidagi ma'lumot shu manzildan olinadi: `sub`, `email`, `email_verified`, `name`, `picture`.
+    user: str
+    scope: str
+    // Javobda `iss` kelsa, shunga teng bo'lsin. Bo'sh bo'lsa, tekshirilmaydi.
+    issuer: str
+}
+
+struct Profile {
+    provider: str
+    // Provayderdagi o'zgarmas raqami. Email almashishi mumkin, bu esa yo'q.
+    id: str
+    email: str
+    // Email egasini provayder tekshirgan.
+    verified: bool
+    name: str
+    picture: str
+}
+
+struct Entry {
+    // Shu saytdagi foydalanuvchi, hali ulanmagan bo'lsa, 0.
+    user: int
+    // true: kirish emas, kirgan odam hisobini uladi.
+    linked: bool
+    // Oxirida ochiladigan manzil.
+    next: str
+    profile: Profile
+}
+
+struct Account {
+    id: str
+    provider: str
+    email: str
+    at: int
+}
+
+struct Choice { name: str, label: str }
+
+struct Trip { browser: str, verifier: str, user_id: int, next: str }
+
+fn google(e: env.Env) -> Result[Provider] {
+    var p = provider(e, "google", "https://accounts.google.com/o/oauth2/v2/auth", "https://oauth2.googleapis.com/token", "https://openidconnect.googleapis.com/v1/userinfo")?
+    p.issuer = "https://accounts.google.com"
+    return ok(p)
+}
+
+fn github(e: env.Env) -> Result[Provider] {
+    var p = provider(e, "github", "https://github.com/login/oauth/authorize", "https://github.com/login/oauth/access_token", "https://api.github.com/user")?
+    p.scope = "read:user user:email"
+    p.issuer = "https://github.com/login/oauth"
+    return ok(p)
+}
+
+// Boshqa provayder (OpenID Connect userinfo javobi bilan). Kaliti `.env` da: NOM_ID va NOM_SECRET.
+fn provider(e: env.Env, name: str, authorize: str, token: str, user: str) -> Result[Provider] {
+    if not orm.plain(name) or name != name.lower() { return err("provayder nomi noto'g'ri: {name}") }
+    for url in [authorize, token, user] {
+        if not url.starts_with("https://") and not url.starts_with("http://127.0.0.1:") and not url.starts_with("http://localhost:") { return err("{name}: provayder manzili https bo'lsin: {url}") }
+    }
+    return ok(Provider(name: name, id: e.get("{name.upper()}_ID")?, secret: e.get("{name.upper()}_SECRET")?, authorize: authorize, token: token, user: user, scope: "openid email profile", issuer: ""))
+}
+
+// `google` yoki `github`. Kaliti berilmagan yoki notanish bo'lsa, 404.
+fn named(e: env.Env, name: str) -> Result[Provider] {
+    for x in ready(e) {
+        if x.name == name { return if name == "google" { google(e) } else { github(e) } }
+    }
+    return web.fail(404, "Topilmadi")
+}
+
+// `.env` da kaliti berilganlari: sahifada shularning tugmasi ko'rinadi.
+fn ready(e: env.Env) -> List[Choice] {
+    var out: List[Choice] = []
+    for x in [Choice(name: "google", label: "Google"), Choice(name: "github", label: "GitHub")] {
+        if e.get_or("{x.name.upper()}_ID", "") != "" and e.get_or("{x.name.upper()}_SECRET", "") != "" { out.push(x) }
+    }
+    return out
+}
+
+// ---- Borish va qaytish ----
+
+// Kirish uchun provayder sahifasiga yuboradi. `next`: oxirida ochiladigan manzil, `c.next("/")`.
+fn start(c: app.Ctx, p: Provider, next: str) -> Result[web.Reply] { return _go(c, p, 0, next) }
+
+// Kirgan odamning hisobiga ulash uchun yuboradi. Tugmasi imzolangan havola bo'lsin (`c.sign`), aks holda boshqa sayt ham boshlab yubora oladi.
+fn link(c: app.Ctx, p: Provider, next: str) -> Result[web.Reply] { return _go(c, p, c.user()?, next) }
+
+fn _cookie(r: web.Req) -> str { return if r.https { "__Host-astra-oauth" } else { "astra-oauth" } }
+
+fn _back(c: app.Ctx, p: Provider) -> Result[str] { return ok("{c.env("APP_URL")?.strip_suffix("/").or_else(c.env("APP_URL")?)}/auth/{p.name}/callback") }
+
+fn _query(all: Map[str, str]) -> str {
+    var out: List[str] = []
+    for k, v in all { out.push("{k}={text.escape(v)}") }
+    return out.join("&")
+}
+
+fn _go(c: app.Ctx, p: Provider, user: int, next: str) -> Result[web.Reply] {
+    c.allow("oauth", 30, 600)?
+    // Bir brauzerda ikki oyna ochilsa ham, ikkalasi ishlaydi.
+    var browser = c.req.cookie(_cookie(c.req)).or_else("")
+    if browser.len != 43 { browser = crypto.token() }
+    let state = crypto.token()
+    let verifier = crypto.token()
+    c.db.exec("insert into astra_oauth(state, browser, provider, verifier, user_id, next, until) values(?, ?, ?, ?, ?, ?, ?)", [crypto.sha256(state), crypto.sha256(browser), p.name, verifier, user, next, orm.now() + _WAIT])?
+    let q = _query({
+        "client_id": p.id,
+        "redirect_uri": _back(c, p)?,
+        "response_type": "code",
+        "scope": p.scope,
+        "state": state,
+        "code_challenge": crypto.sha256_bytes(bytes.from(verifier)).base64().replace("+", "-").replace("/", "_").replace("=", ""),
+        "code_challenge_method": "S256"
+    })
+    var rep = web.redirect("{p.authorize}{if p.authorize.contains("?") { "&" } else { "?" }}{q}")?
+    rep.cookie(_cookie(c.req), browser, 0)
+    rep.headers["Cache-Control"] = "no-store"
+    return ok(rep)
+}
+
+fn _stale[T]() -> Result[T] { return web.fail(400, "Kirish eskirgan, qaytadan boshlang") }
+
+// Shu brauzer boshlagan kirish. Har `state` bir marta o'tadi.
+fn _take(c: app.Ctx, p: Provider) -> Result[Trip] {
+    let hash = crypto.sha256(c.req.query.get_or("state", ""))
+    let browser = crypto.sha256(c.req.cookie(_cookie(c.req)).or_else(""))
+    let rows: List[Trip] = c.db.select("select browser, verifier, user_id, next from astra_oauth where state = ? and provider = ? and until > ?", [hash, p.name, orm.now()])?
+    if rows.len == 0 or not crypto.equal(rows[0].browser, browser) { return _stale() }
+    if c.db.exec("delete from astra_oauth where state = ?", [hash])? == 0 { return _stale() }
+    return ok(rows[0])
+}
+
+// Provayderdan qaytganda. `user` 0 bo'lsa, odam birinchi marta kelgan: `register` bilan hisob oching.
+// Email boshqa hisobda bo'lsa ham unga kiritilmaydi: avval parol bilan kirib, keyin ulanadi.
+fn finish(c: app.Ctx, p: Provider) -> Result[Entry] {
+    let s = _take(c, p)?
+    let iss = c.req.query.get_or("iss", "")
+    if iss != "" and p.issuer != "" and iss != p.issuer { return _stale() }
+    if c.req.query.get_or("error", "") != "" { return web.fail(400, "Provayder kirishga ruxsat bermadi") }
+    let who = _profile(c, p, s.verifier)?
+    if s.user_id != 0 {
+        // Oradagi vaqtda boshqa odam kirgan bo'lishi mumkin.
+        if c.user()? != s.user_id { return _stale() }
+        _sure(who)?
+        _attach(c.db, s.user_id, who)?
+        return ok(Entry(user: s.user_id, linked: true, next: s.next, profile: who))
+    }
+    let rows = c.db.query("select user_id from astra_accounts where token = ?", [_mark(who)])?
+    return ok(Entry(user: if rows.len == 0 { 0 } else { rows[0].get("user_id").as_int().or_else(0) }, linked: false, next: s.next, profile: who))
+}
+
+// ---- Provayder bilan gaplashish ----
+
+fn _ask(p: Provider, method: str, url: str, key: str, body: str) -> Result[json.Json] {
+    var headers = {"Accept": "application/json", "User-Agent": "Astra"}
+    if key != "" { headers["Authorization"] = "Bearer {key}" }
+    if body != "" { headers["Content-Type"] = "application/x-www-form-urlencoded" }
+    if url.starts_with("https://api.github.com/") { headers["X-GitHub-Api-Version"] = "2026-03-10" }
+    match http.request(method, url, headers, body, 15.0) {
+        ok(r) => {
+            // Javob matni ko'rsatilmaydi: ichida token bo'lishi mumkin.
+            if r.status == 200 {
+                match r.data() {
+                    ok(j) => return ok(j)
+                    err(_) => {}
+                }
+            }
+            print("oauth {p.name}: {url} {r.status}")
+        }
+        err(e) => print("oauth {p.name}: {url} {e.message}")
+    }
+    return web.fail(502, "Provayder javob bermadi, qayta urinib ko'ring")
+}
+
+fn _profile(c: app.Ctx, p: Provider, verifier: str) -> Result[Profile] {
+    let got = _ask(p, "POST", p.token, "", _query({
+        "grant_type": "authorization_code",
+        "code": c.req.query.get_or("code", ""),
+        "redirect_uri": _back(c, p)?,
+        "client_id": p.id,
+        "client_secret": p.secret,
+        "code_verifier": verifier
+    }))?
+    let key = got.get("access_token").as_str().or_else("")
+    // GitHub xatoni 200 kod bilan ham yuborishi mumkin.
+    if key == "" {
+        print("oauth {p.name}: token berilmadi: {got.get("error").as_str().or_else("?")}")
+        return web.fail(502, "Provayder javob bermadi, qayta urinib ko'ring")
+    }
+    let me = _ask(p, "GET", p.user, key, "")?
+    let part = fn(name: str) -> str { return me.get(name).as_str().or_else("").trim() }
+    var who = Profile(provider: p.name, id: part("sub"), email: part("email").lower(), verified: false, name: part("name"), picture: part("picture"))
+    if p.name == "github" {
+        who.id = match me.get("id").as_int() {
+            some(n) => "{n}"
+            none => ""
+        }
+        who.picture = part("avatar_url")
+        if who.name == "" { who.name = part("login") }
+        // Ochiq profildagi email tasdiqlangani bilinmaydi.
+        who.email = ""
+        for x in _ask(p, "GET", "{p.user}/emails", key, "")?.as_list().or_else([]) {
+            if x.get("primary").as_bool().or_else(false) and x.get("verified").as_bool().or_else(false) {
+                who.email = x.get("email").as_str().or_else("").trim().lower()
+                who.verified = who.email != ""
+            }
+        }
+    } else {
+        let sure = me.get("email_verified")
+        who.verified = who.email != "" and (sure.as_bool().or_else(false) or sure.as_str().or_else("") == "true")
+    }
+    if who.id == "" { return web.fail(502, "Provayder javob bermadi, qayta urinib ko'ring") }
+    return ok(who)
+}
+
+// ---- Ulangan hisoblar ----
+
+fn _mark(w: Profile) -> str { return crypto.sha256("{w.provider} {w.id}") }
+
+fn _sure(w: Profile) -> Result[void] { return if w.verified { ok() } else { web.fail(403, "Provayderdagi emailingiz tasdiqlanmagan") } }
+
+fn _attach(db: sql.Db, user: int, w: Profile) -> Result[void] {
+    return db.tx(fn(d: sql.Db, w: Profile) -> Result[void] {
+        let rows = d.query("select user_id from astra_accounts where token = ?", [_mark(w)])?
+        if rows.len > 0 { return if rows[0].get("user_id").as_int().or_else(0) == user { ok() } else { web.fail(409, "Bu hisob boshqa foydalanuvchiga ulangan") } }
+        d.exec("insert into astra_accounts(token, user_id, provider, email, at) values(?, ?, ?, ?, ?)", [_mark(w), user, w.provider, w.email, orm.now()])?
+        return ok()
+    }, w)
+}
+
+// Yangi foydalanuvchi, parolsiz: `oauth.register(users(c.db), {"name": p.name, "email": p.email}, p)?`.
+// Email band bo'lsa, `sql.DUPLICATE` xatosi: jadvalda `migrate.unique("email")` bo'lsin. Parolni keyin "parolni tiklash" bilan qo'yadi.
+fn register[T: Json](users: orm.Table[T], data: json.Json, w: Profile) -> Result[T] {
+    _sure(w)?
+    return users.db.tx(fn(d: sql.Db, w: Profile) -> Result[T] {
+        var table = users
+        table.db = d
+        let made = table.create(data)?
+        let row: json.Json = made
+        let id = row.get("id").as_int().or_else(0)
+        _attach(d, id, w)?
+        auth.verify(d, id, w.email)?
+        return ok(made)
+    }, w)
+}
+
+fn accounts(db: sql.Db, user: int) -> Result[List[Account]] { return db.select("select token as id, provider, email, at from astra_accounts where user_id = ? order by at, token", [user]) }
+
+// Uzadi. Parolsiz odamning oxirgi hisobi uzilmaydi: boshqa kira olmay qolardi. Birovnikiga tegmaydi.
+fn unlink(db: sql.Db, user: int, id: str) -> Result[bool] {
+    return db.tx(fn(d: sql.Db, id: str) -> Result[bool] {
+        let gone = d.exec("delete from astra_accounts where user_id = ? and token = ?", [user, id])? > 0
+        if gone and accounts(d, user)?.len == 0 and d.query("select 1 as n from astra_passwords where user_id = ?", [user])?.len == 0 { return web.fail(400, "Avval parol qo'ying: bu hisob kirishning yagona yo'li") }
+        return ok(gone)
+    }, id)
+}

@@ -1,0 +1,50 @@
+// Google va GitHub bilan kirish. Kalitlari `.env` da: GOOGLE_ID, GOOGLE_SECRET, GITHUB_ID, GITHUB_SECRET.
+// Provayderda ko'rsatiladigan qaytish manzili: APP_URL/auth/google/callback (GitHub uchun /auth/github/callback).
+import astra/app
+import astra/oauth
+import handlers/account
+import models/user
+import sql
+import web
+
+struct Empty {}
+
+fn _provider(c: app.Ctx) -> Result[oauth.Provider] { return oauth.named(c.settings(), c.req.arg("provider")?) }
+
+fn start(c: app.Ctx) -> Result[web.Reply] { return oauth.start(c, _provider(c)?, c.next("/")) }
+
+// Hisob sahifasidagi imzolangan havola: boshqa sayt odamni bilintirmay ulab qo'ya olmaydi.
+fn link(c: app.Ctx) -> Result[web.Reply] {
+    c.signed()?
+    if c.user()? != c.req.int("user")? { return web.fail(403, "Havola boshqa hisob uchun") }
+    return oauth.link(c, _provider(c)?, "/account")
+}
+
+fn back(c: app.Ctx) -> Result[web.Reply] {
+    let e = oauth.finish(c, _provider(c)?)?
+    if e.linked { return web.redirect(e.next) }
+    if e.user != 0 { return account.enter(c, e.user, e.next) }
+    let p = e.profile
+    let name = if p.name == "" { p.email.split("@")[0] } else { p.name }
+    match oauth.register(user.table(c.db), {"name": name, "email": p.email}, p) {
+        ok(u) => return account.enter(c, u.id, e.next)
+        err(x) => {
+            if x.code != sql.DUPLICATE { return err(x) }
+            return web.fail(409, "Bu email bilan hisob bor. Avval parol bilan kiring, keyin Hisob sahifasida ulang")
+        }
+    }
+}
+
+fn unlink(c: app.Ctx, f: Empty) -> Result[web.Reply] {
+    let _ = oauth.unlink(c.db, c.user()?, c.req.arg("id")?)?
+    return web.redirect("/account")
+}
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.page("/auth/:provider", start)
+    x.page("/auth/:provider/link", link)
+    x.page("/auth/:provider/callback", back)
+    x.form("/auth/unlink/:id", unlink)
+    return ok(x)
+}

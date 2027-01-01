@@ -1,0 +1,214 @@
+// Google/GitHub uslubidagi kirish soxta provayder bilan: PKCE, bir martalik `state`, ulash va uzish.
+import astra/app
+import astra/auth
+import astra/migrate
+import astra/oauth
+import astra/orm
+import astra/test
+import bytes
+import crypto
+import fs
+import http
+import os
+import sql
+import web
+
+struct User { id: int, name: str, email: str }
+
+struct Empty {}
+
+fn users(db: sql.Db) -> orm.Table[User] { return orm.table(db, "users") }
+
+// ---- Soxta provayder: kod ichida kimligi va PKCE belgisi turadi ----
+
+fn token(c: app.Ctx) -> Result[web.Reply] {
+    let f: Map[str, str] = http.parse_query(c.req.body)
+    let code = f.get_or("code", "").split("|")
+    let seen = crypto.sha256_bytes(bytes.from(f.get_or("code_verifier", ""))).base64().replace("+", "-").replace("/", "_").replace("=", "")
+    let good = code.len == 2 and seen == code[1] and f.get_or("client_secret", "") == "sir&1" and f.get_or("redirect_uri", "").starts_with("http://localhost/auth/")
+    return web.json(200, if good { {"access_token": code[0], "token_type": "bearer"} } else { {"error": "bad_verification_code"} })
+}
+
+fn person(c: app.Ctx) -> Result[web.Reply] {
+    let who = c.req.header("authorization").or_else("").replace("Bearer ", "")
+    return match who {
+        "ali" => web.json(200, {"sub": "1", "email": "Ali@Sayt.uz", "email_verified": true, "name": "Ali", "id": 7, "login": "ali7"})
+        "vali" => web.json(200, {"sub": "2", "email": "vali@sayt.uz", "email_verified": "true", "name": "Vali"})
+        "shubha" => web.json(200, {"sub": "3", "email": "ali@sayt.uz", "email_verified": false, "name": "Ali"})
+        "kimsiz" => web.json(200, {"email": "x@sayt.uz", "email_verified": true})
+        _ => web.json(401, {"error": "yo'q"})
+    }
+}
+
+fn emails(c: app.Ctx) -> Result[web.Reply] { return web.json(200, [{"email": "eski@sayt.uz", "primary": false, "verified": true}, {"email": "gh@sayt.uz", "primary": true, "verified": true}]) }
+
+fn fake() -> Result[app.App] {
+    var a = app.open("sqlite::memory:")?
+    a.log = false
+    a.route("POST", "/token", token)
+    a.page("/user", person)
+    a.page("/user/emails", emails)
+    return ok(a)
+}
+
+// ---- Sayt ----
+
+fn of(c: app.Ctx) -> Result[oauth.Provider] {
+    let name = c.req.arg("name")?
+    let at = c.env("FAKE")?
+    var p = oauth.provider(c.settings(), name, "{at}/authorize", "{at}/token", "{at}/user")?
+    p.issuer = "https://soxta.uz"
+    return ok(p)
+}
+
+fn back(c: app.Ctx) -> Result[web.Reply] {
+    let e = oauth.finish(c, of(c)?)?
+    var id = e.user
+    if id == 0 {
+        match oauth.register(users(c.db), {"name": e.profile.name, "email": e.profile.email}, e.profile) {
+            ok(u) => id = u.id
+            err(x) => return if x.code == sql.DUPLICATE { web.fail(409, "email band") } else { err(x) }
+        }
+    }
+    var rep = web.redirect(e.next)?
+    if not e.linked { c.login(id, &rep)? }
+    return ok(rep)
+}
+
+fn site(x: app.App) -> Result[app.App] {
+    var a = x
+    a.preset("SOXTA_ID", "men")
+    a.preset("SOXTA_SECRET", "sir&1")
+    a.preset("GITHUB_ID", "gh")
+    a.preset("GITHUB_SECRET", "sir&1")
+    a.model(users(a.db), [migrate.unique("email")])
+    a.page("/auth/:name", fn(c: app.Ctx) -> Result[web.Reply] { return oauth.start(c, of(c)?, c.next("/")) })
+    a.page("/auth/:name/link", fn(c: app.Ctx) -> Result[web.Reply] { return oauth.link(c, of(c)?, "/hisob") })
+    a.page("/auth/:name/callback", back)
+    return ok(a)
+}
+
+fn part(url: str, name: str) -> str { return http.parse_query(url.split("?")[1]).get_or(name, "") }
+
+// Provayder sahifasida rozi bo'lgan brauzer shu manzilga qaytadi.
+fn agreed(res: http.Response, name: str, who: str) -> str {
+    let to = res.headers["location"]
+    return "/auth/{name}/callback?state={part(to, "state")}&code={who}%7C{part(to, "code_challenge")}"
+}
+
+fn enter(t: test.Client) -> Result[void] {
+    let go = t.page("/auth/soxta?next=/maqola")?
+    let to = go.headers["location"]
+    print(go.status, to.split("?")[0].ends_with("/authorize"), part(to, "redirect_uri"), part(to, "scope"), part(to, "client_id"), part(to, "code_challenge_method"), part(to, "state").len)
+    let b = t.keep(go)
+    let url = agreed(go, "soxta", "ali")
+    // Begona brauzer, boshqa provayder va boshqa `iss` o'tmaydi.
+    print("begona", t.page(url)?.status, b.page(url.replace("/soxta/", "/github/"))?.status, b.page(url.replace("state=", "state=x"))?.status)
+    let done = b.page(url)?
+    print(done.status, done.headers["location"], users(t.db).all()?)
+    print("qayta", b.page(url)?.status)
+    print("hisob", oauth.accounts(t.db, 1)?.len, auth.is_verified(t.db, 1, "ali@sayt.uz")?)
+    // Ikkinchi kirish yangi foydalanuvchi ochmaydi.
+    let again = t.page("/auth/soxta")?
+    print(t.keep(again).page(agreed(again, "soxta", "ali"))?.headers["location"], users(t.db).count()?)
+    // `next` boshqa saytga olib chiqmaydi.
+    let out = t.page("/auth/soxta?next=//yomon.uz")?
+    print(t.keep(out).page(agreed(out, "soxta", "ali"))?.headers["location"])
+    // Ikki oynada boshlangan kirishning ikkalasi ham ishlaydi.
+    let one = t.page("/auth/soxta")?
+    let w = t.keep(one)
+    let two = w.page("/auth/soxta")?
+    print("ikki oyna", w.page(agreed(one, "soxta", "ali"))?.status, w.keep(two).page(agreed(two, "soxta", "ali"))?.status)
+    return ok()
+}
+
+fn wrong(t: test.Client) -> Result[void] {
+    users(t.db).create({"name": "Ali", "email": "ali@sayt.uz"})?
+    for who in ["ali", "shubha", "kimsiz", "begona"] {
+        let go = t.page("/auth/soxta")?
+        let res = t.keep(go).page(agreed(go, "soxta", who))?
+        print(who, res.status, res.headers.get_or("set-cookie", "").contains("astra="), users(t.db).count()?)
+    }
+    for more in ["&iss=https://boshqa.uz", "&error=access_denied", "&iss=https://soxta.uz"] {
+        let go = t.page("/auth/soxta")?
+        print(more, t.keep(go).page("{agreed(go, "soxta", "vali")}{more}")?.status)
+    }
+    let go = t.page("/auth/soxta")?
+    print("pkce", t.keep(go).page("/auth/soxta/callback?state={part(go.headers["location"], "state")}&code=ali%7Cboshqa")?.status)
+    let late = t.page("/auth/soxta")?
+    t.db.exec("update astra_oauth set until = 1", [])?
+    print("kech", t.keep(late).page(agreed(late, "soxta", "vali"))?.status)
+    auth.clean(t.db)?
+    print("tozalandi", t.db.query("select state from astra_oauth", [])?.len)
+    return ok()
+}
+
+fn join(t: test.Client) -> Result[void] {
+    let ali = auth.register(users(t.db), {"name": "Ali", "email": "men@sayt.uz"}, "sinov-paroli")?.id
+    let vali = users(t.db).create({"name": "Vali", "email": "vali@boshqa.uz"})?.id
+    let me = t.as_user(ali)?
+    let other = t.as_user(vali)?
+    print("kirmagan", t.request("GET", "/auth/soxta/link", {}, "")?.status)
+    let go = me.page("/auth/soxta/link")?
+    // Ulashni boshlagan odam chiqib ketgan: cookie bor, sessiya yo'q.
+    print("chiqib ketgan", t.keep(go).request("GET", agreed(go, "soxta", "ali"), {}, "")?.status)
+    for who in ["shubha", "ali", "ali"] {
+        let x = me.page("/auth/soxta/link")?
+        print(who, me.keep(x).page(agreed(x, "soxta", who))?.status, oauth.accounts(t.db, ali)?.len)
+    }
+    let steal = other.page("/auth/soxta/link")?
+    print("band", other.keep(steal).page(agreed(steal, "soxta", "ali"))?.status)
+    let gh = me.page("/auth/github/link")?
+    print("github", part(gh.headers["location"], "scope"), me.keep(gh).page(agreed(gh, "github", "ali"))?.status)
+    var mine: List[str] = []
+    for a in oauth.accounts(t.db, ali)? { mine.push("{a.provider} {a.email}") }
+    print(mine.sorted())
+    // Parolli odam hammasini uzadi, parolsizi oxirgisini emas.
+    let all = oauth.accounts(t.db, ali)?
+    print("uzish", oauth.unlink(t.db, vali, all[0].id)?, oauth.unlink(t.db, ali, all[0].id)?, oauth.unlink(t.db, ali, all[1].id)?)
+    let last = other.page("/auth/soxta/link")?
+    other.keep(last).page(agreed(last, "soxta", "vali"))?
+    print(oauth.unlink(t.db, vali, oauth.accounts(t.db, vali)?[0].id), oauth.accounts(t.db, vali)?.len)
+    // Parolni tiklash havolasi bilan parol qo'ysa, uzsa bo'ladi.
+    auth.reset(t.db, auth.ticket(t.db, vali, "reset", 3600)?, "yangi-parol")?
+    print(oauth.unlink(t.db, vali, oauth.accounts(t.db, vali)?[0].id)?)
+    let more = t.as_user(vali)?
+    let once = more.page("/auth/soxta/link")?
+    print(more.keep(once).page(agreed(once, "soxta", "vali"))?.status, oauth.accounts(t.db, vali)?.len)
+    auth.forget(t.db, vali)?
+    print(oauth.accounts(t.db, vali)?.len)
+    return ok()
+}
+
+fn clean(url: str) -> Result[void] {
+    let db = sql.open(url)?
+    for t in ["users", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_verified", "astra_totp", "astra_codes", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache", "astra_messages", "astra_limits", "astra_accounts", "astra_oauth"] { db.exec("drop table if exists {t}", [])? }
+    db.close()
+    return ok()
+}
+
+fn main() -> Result[void] {
+    let url = os.env("TEST_DATABASE_URL").or_else("")
+    if url != "" { clean(url)? }
+    let dir = "/tmp/astra-oauth-{crypto.token()}"
+    let f = fake()?
+    let w = f.mount()?
+    w.start(0)?
+    let at = "http://127.0.0.1:{w.port()}"
+    let build = fn(x: app.App) -> Result[app.App] {
+        var a = x
+        a.preset("FAKE", at)
+        a.migrations = dir
+        return site(a)
+    }
+    build(app.open("sqlite::memory:")?)?.call("make:migration", [])?
+    print(test.run(build, [test.case("kirish", enter), test.case("xatolar", wrong), test.case("ulash", join)]))
+    var a = app.open("sqlite::memory:")?
+    print(oauth.ready(a.settings()), oauth.named(a.settings(), "google"), oauth.provider(a.settings(), "x", "http://x.uz", "", ""))
+    a.preset("GOOGLE_ID", "g")
+    a.preset("GOOGLE_SECRET", "s")
+    print(oauth.ready(a.settings()), oauth.named(a.settings(), "google")?.token, oauth.named(a.settings(), "github"))
+    w.close()
+    fs.remove_all(dir)?
+    return ok()
+}

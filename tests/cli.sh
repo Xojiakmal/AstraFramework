@@ -40,8 +40,8 @@ bad "allaqachon" astra key
 sed -i.bak 's/^APP_KEY=.*/APP_KEY=/' .env && rm .env.bak
 good "APP_KEY" astra key
 grep -qE '^APP_KEY=[0-9a-f]{64}$' .env
-[ -f .gitignore ] && [ -f .env.example ] && [ ! -f gitignore ] && [ ! -f env.example ]
-good "7 ta o'tdi, 0 ta yiqildi" astra test
+[ -f .gitignore ] && [ -f .env.example ] && [ ! -f gitignore ] && [ ! -f env.example ] && [ -f AGENTS.md ]
+good "8 ta o'tdi, 0 ta yiqildi" astra test
 good "1 ta o'tdi, 0 ta yiqildi" astra test bosh
 
 bad "band" astra make:model Import a:str
@@ -62,6 +62,9 @@ good "categories jadvali" astra make:migration
 good "+ 0002" astra migrate
 good "/api/blog_posts/:id" astra routes
 good "O'zgarish yo'q" astra make:migration
+good "+ web/api.ts" sh -c 'mkdir web && astra make:client ts web/api.ts'
+grep -q '"GET /api/blog_posts/:id"' web/api.ts || fail "web/api.ts"
+bad "foydalanish" astra make:client go
 bad "sinov ma'lumoti yozilmagan" astra seed
 
 cat > tests/main.rv <<'R'

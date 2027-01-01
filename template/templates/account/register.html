@@ -11,4 +11,5 @@
 {% if errors.password %}<small>{{ errors.password }}</small>{% end %}</label>
 <button>Ro'yxatdan o'tish</button>
 </form>
+{% if social %}<p>{% for s in social %}<a href="/auth/{{ s.name }}?next={{ next }}">{{ s.label }} bilan kirish</a> {% end %}</p>{% end %}
 {% end %}

@@ -1063,7 +1063,9 @@ fn _system() -> List[Migration] {
     for c in _own("astra_tokens", ["scopes str 255"], "", []).columns { more.push(_add("astra_tokens", c)) }
     // 0.2: serverlar orasidagi xabarlar va so'rov cheklovlari.
     let wide = _create(_own("astra_messages", ["id int", "topic str 190", "body text", "sender str 64", "at int"], "id", ["at"])) + _create(_own("astra_limits", ["name str 190", "value text", "n int", "until int"], "name", ["until"]))
-    return [Migration(name: "astra_0001", ops: ops), Migration(name: "astra_0002", ops: more), Migration(name: "astra_0003", ops: wide)]
+    // 0.2: boshqa sayt hisobi bilan kirish.
+    let social = _create(_own("astra_accounts", ["token str 64", "user_id int", "provider str 64", "email str 255", "at int"], "token", ["user_id"])) + _create(_own("astra_oauth", ["state str 64", "browser str 64", "provider str 64", "verifier str 64", "user_id int", "next text", "until int"], "state", ["until"]))
+    return [Migration(name: "astra_0001", ops: ops), Migration(name: "astra_0002", ops: more), Migration(name: "astra_0003", ops: wide), Migration(name: "astra_0004", ops: social)]
 }
 
 fn _add(table: str, c: Column) -> Op {

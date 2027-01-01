@@ -35,4 +35,5 @@ jobs:
           "$RAVEN" fmt --check astra cli tests template examples bench
           sh tests/cli.sh
           sh tests/docs.sh
+          SANITIZE=1 sh tests/ts.sh
           cd examples/blog && "$RAVEN" tests/main.rv

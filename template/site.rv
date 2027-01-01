@@ -3,6 +3,7 @@ import astra/app
 import handlers/account
 import handlers/home
 import handlers/profile
+import handlers/social
 import models/user
 import web
 
@@ -21,6 +22,7 @@ fn build(start: app.App) -> Result[app.App] {
     a = home.add(a)?
     a = account.add(a)?
     a = profile.add(a)?
+    a = social.add(a)?
     return ok(a)
 }
 

@@ -3,10 +3,12 @@ import astra/app
 import astra/auth
 import astra/check
 import astra/mail
+import astra/oauth
 import astra/queue
 import astra/text
 import astra/totp
 import handlers/profile
+import json
 import models/user
 import sql
 import web
@@ -25,24 +27,24 @@ struct Empty {}
 
 fn _password(text: str) -> check.Check { return check.length("password", text, 8, 200) }
 
-// Kiritadi va `?next=` dagi yoki bosh sahifaga o'tkazadi. Ikkinchi bosqich yoqilgan bo'lsa, avval kod so'raladi.
-fn _enter(c: app.Ctx, id: int) -> Result[web.Reply] {
-    if totp.enabled(c.db, id)? { return _ask(c, auth.ticket(c.db, id, "code", 600)?, {}) }
-    return _open(c, id)
+// Kiritadi va `next` ga o'tkazadi. Ikkinchi bosqich yoqilgan bo'lsa, avval kod so'raladi.
+fn enter(c: app.Ctx, id: int, next: str) -> Result[web.Reply] {
+    if totp.enabled(c.db, id)? { return _ask(c, auth.ticket(c.db, id, "code", 600)?, next, {}) }
+    return _open(c, id, next)
 }
 
-fn _ask(c: app.Ctx, ticket: str, wrong: Map[str, str]) -> Result[web.Reply] { return c.form("account/code.html", {"ticket": ticket, "next": text.escape(c.next("/"))}, wrong) }
+fn _ask(c: app.Ctx, ticket: str, next: str, wrong: Map[str, str]) -> Result[web.Reply] { return c.form("account/code.html", {"ticket": ticket, "next": text.escape(next)}, wrong) }
 
-fn _open(c: app.Ctx, id: int) -> Result[web.Reply] {
-    var rep = web.redirect(c.next("/"))?
+fn _open(c: app.Ctx, id: int, next: str) -> Result[web.Reply] {
+    var rep = web.redirect(next)?
     c.login(id, &rep)?
     return ok(rep)
 }
 
 fn code(c: app.Ctx, f: Code) -> Result[web.Reply] {
     let id = auth.peek(c.db, "code", f.ticket)?
-    if not c.second(id, f.code)? { return _ask(c, f.ticket, {"code": "Kod noto'g'ri yoki ishlatilgan"}) }
-    return _open(c, auth.redeem(c.db, "code", f.ticket)?)
+    if not c.second(id, f.code)? { return _ask(c, f.ticket, c.next("/"), {"code": "Kod noto'g'ri yoki ishlatilgan"}) }
+    return _open(c, auth.redeem(c.db, "code", f.ticket)?, c.next("/"))
 }
 
 fn register(c: app.Ctx, f: Register) -> Result[web.Reply] {
@@ -53,25 +55,33 @@ fn register(c: app.Ctx, f: Register) -> Result[web.Reply] {
         check.email("email", email),
         _password(f.password)
     ])
-    if wrong.len > 0 { return c.form("account/register.html", f, wrong) }
+    if wrong.len > 0 { return _form(c, "account/register.html", f, wrong) }
     match auth.register(user.table(c.db), {"name": f.name.trim(), "email": email}, f.password) {
         ok(u) => {
             profile.send_verify(c, u)?
-            return _enter(c, u.id)
+            return enter(c, u.id, c.next("/"))
         }
         err(e) => {
             if e.code != sql.DUPLICATE { return err(e) }
-            return c.form("account/register.html", f, {"email": "Bu email allaqachon ro'yxatdan o'tgan"})
+            return _form(c, "account/register.html", f, {"email": "Bu email allaqachon ro'yxatdan o'tgan"})
         }
     }
 }
 
+// Google va GitHub tugmalari faqat kaliti `.env` da bo'lsa chiqadi.
+fn _form(c: app.Ctx, view: str, old: json.Json, wrong: Map[str, str]) -> Result[web.Reply] {
+    var x = c
+    x.vars["social"] = oauth.ready(c.settings())
+    x.vars["next"] = text.escape(c.next("/"))
+    return x.form(view, old, wrong)
+}
+
 fn login(c: app.Ctx, f: Login) -> Result[web.Reply] {
     match c.attempt("users", "email", f.email.trim().lower(), f.password) {
-        ok(id) => return _enter(c, id)
+        ok(id) => return enter(c, id, c.next("/"))
         err(e) => {
             if e.code != 401 and e.code != 429 { return err(e) }
-            return c.form("account/login.html", f, {"form": e.message})
+            return _form(c, "account/login.html", f, {"form": e.message})
         }
     }
 }
@@ -106,14 +116,14 @@ fn send_reset(j: queue.Job, f: Forgot) -> Result[void] {
 fn reset(c: app.Ctx, f: Reset) -> Result[web.Reply] {
     let wrong = check.errors([_password(f.password)])
     if wrong.len > 0 { return c.form("account/reset.html", f, wrong) }
-    return _enter(c, auth.reset(c.db, f.token, f.password)?)
+    return enter(c, auth.reset(c.db, f.token, f.password)?, c.next("/"))
 }
 
 fn add(a: app.App) -> Result[app.App] {
     var x = a
-    x.page("/register", fn(c: app.Ctx) -> Result[web.Reply] { return c.form("account/register.html", {}, {}) })
+    x.page("/register", fn(c: app.Ctx) -> Result[web.Reply] { return _form(c, "account/register.html", {}, {}) })
     x.form("/register", register)
-    x.page("/login", fn(c: app.Ctx) -> Result[web.Reply] { return c.form("account/login.html", {}, {}) })
+    x.page("/login", fn(c: app.Ctx) -> Result[web.Reply] { return _form(c, "account/login.html", {}, {}) })
     x.form("/login", login)
     x.form("/code", code)
     x.form("/logout", logout)

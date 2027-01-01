@@ -4,6 +4,7 @@ import handlers/account
 import handlers/api
 import handlers/posts
 import handlers/profile
+import handlers/social
 import jobs/digest
 import jobs/new_comment
 import models/comment
@@ -24,6 +25,7 @@ fn build(start: app.App) -> Result[app.App] {
     a = user.add(a)?
     a = account.add(a)?
     a = profile.add(a)?
+    a = social.add(a)?
     a = post.add(a)?
     a = comment.add(a)?
     a = new_comment.add(a)?

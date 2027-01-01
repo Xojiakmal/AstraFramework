@@ -136,6 +136,7 @@ fn clean(db: sql.Db) -> Result[void] {
     db.exec("delete from astra_sessions where until <= ? or seen <= ?", [now, now - _IDLE])?
     db.exec("delete from astra_tokens where until > 0 and until <= ?", [now])?
     db.exec("delete from astra_tickets where until <= ?", [now])?
+    db.exec("delete from astra_oauth where until <= ?", [now])?
     return ok()
 }
 
@@ -399,7 +400,7 @@ fn roles(db: sql.Db, user: int) -> Result[List[str]] {
 // Foydalanuvchi o'chirilganda: sessiya, token, parol va rollari ham ketadi.
 fn forget(db: sql.Db, user: int) -> Result[void] {
     return db.tx(fn(d: sql.Db, u: int) -> Result[void] {
-        for t in ["sessions", "tokens", "passwords", "roles", "tickets", "verified", "totp", "codes"] { d.exec("delete from astra_{t} where user_id = ?", [u])? }
+        for t in ["sessions", "tokens", "passwords", "roles", "tickets", "verified", "totp", "codes", "accounts", "oauth"] { d.exec("delete from astra_{t} where user_id = ?", [u])? }
         web.drop(_USER)
         web.drop(_roles_key(u))
         return ok()

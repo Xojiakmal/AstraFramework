@@ -9,4 +9,5 @@
 <button>Kirish</button>
 <a href="/forgot">Parolni unutdingizmi?</a>
 </form>
+{% if social %}<p>{% for s in social %}<a href="/auth/{{ s.name }}?next={{ next }}">{{ s.label }} bilan kirish</a> {% end %}</p>{% end %}
 {% end %}

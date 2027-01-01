@@ -76,7 +76,7 @@ fn show(name: str, db: sql.Db, dir: str) -> Result[void] {
 
 fn run(url: str, dir: str) -> Result[void] {
     let db = sql.open(url)?
-    for t in ["links", "posts", "users", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_verified", "astra_totp", "astra_codes", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache", "astra_messages", "astra_limits"] { db.exec("drop table if exists {t}", [])? }
+    for t in ["links", "posts", "users", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_verified", "astra_totp", "astra_codes", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache", "astra_messages", "astra_limits", "astra_accounts", "astra_oauth"] { db.exec("drop table if exists {t}", [])? }
     print(migrate.make(dir, v1()?, "", false, nobody)?.is_some(), migrate.make(dir, v1()?, "", false, nobody))
     for m in migrate.files(dir)? {
         for o in m.ops { print("  {migrate.describe(o)}") }

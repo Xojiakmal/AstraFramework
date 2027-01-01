@@ -13,7 +13,8 @@ fn main() -> Result[void] {
         test.case("parolni tiklash", reset),
         test.case("email tasdig'i", verify),
         test.case("ikki bosqichli kirish", second),
-        test.case("qurilmalar", devices)
+        test.case("qurilmalar", devices),
+        test.case("Google va GitHub", social)
     ])
 }
 
@@ -115,4 +116,10 @@ fn devices(t: test.Client) -> Result[void] {
     test.status(ali.form("/account/sessions/{id}", {})?, 303)?
     test.status(phone.page("/account")?, 303)?
     return test.status(ali.page("/account")?, 200)
+}
+
+fn social(t: test.Client) -> Result[void] {
+    // Tugma faqat kaliti `.env` da bor provayder uchun chiqadi.
+    let on = t.page("/login")?.body.contains("/auth/google")
+    return test.status(t.page("/auth/google")?, if on { 303 } else { 404 })
 }

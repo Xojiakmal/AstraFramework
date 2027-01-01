@@ -20,7 +20,7 @@ run() {
     # Panic ishlatgan xotirasini qaytarmaydi.
     leaks=1
     [ "$1" = panic ] && leaks=0
-    ASAN_OPTIONS=detect_leaks=$leaks SQL_URL=$2 TEST_DATABASE_URL=$2 timeout 120 "$T/$1" 2>&1 | sed -E 's|/tmp/astra-[A-Za-z0-9._-]+|TMP|g; s/(\bid=|"id":")[0-9a-f]{16}\b/\1ID/g'
+    ASAN_OPTIONS=detect_leaks=$leaks SQL_URL=$2 TEST_DATABASE_URL=$2 timeout 120 "$T/$1" 2>&1 | sed -E 's|/tmp/astra-[A-Za-z0-9._-]+|TMP|g; s/127\.0\.0\.1:[0-9]+/HOST/g; s/(\bid=|"id":")[0-9a-f]{16}\b/\1ID/g'
 }
 if [ -n "$SAVE" ]; then
     for t; do run "$t" sqlite::memory: > "tests/$t.out" & done

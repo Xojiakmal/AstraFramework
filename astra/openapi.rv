@@ -64,7 +64,7 @@ fn _schema(t: json.Type, inout all: Map[str, json.Json]) -> json.Json {
 }
 
 // `/posts/:id` dagi nomlar.
-fn _params(path: str) -> List[str] {
+fn path_names(path: str) -> List[str] {
     var out: List[str] = []
     for p in path.split("/") {
         if p.starts_with(":") or p.starts_with("*") and p.len > 1 { out.push(p.slice(1, p.len)) }
@@ -79,7 +79,7 @@ fn _path(path: str) -> str {
 }
 
 // HTML sahifalar kirmaydi: JSON qaytaradigan, o'chiradigan yoki izohi yozilgan yo'llar.
-fn _listed(ops: List[Op]) -> List[Op] {
+fn listed(ops: List[Op]) -> List[Op] {
     var out: List[Op] = []
     for o in ops {
         if o.output.is_some() or o.status == 204 or o.about != "" { out.push(o) }
@@ -109,9 +109,9 @@ fn spec(name: str, ops: List[Op]) -> str {
     }}}
     var paths: Map[str, json.Json] = {}
     let bad = fn(text: str) -> json.Json { return {"description": text, "content": _content({"$ref": "#/components/schemas/Error"})} }
-    for o in _listed(ops) {
+    for o in listed(ops) {
         var params: List[json.Json] = []
-        for p in _params(o.path) { params.push({"name": p, "in": "path", "required": true, "schema": {"type": "string"}}) }
+        for p in path_names(o.path) { params.push({"name": p, "in": "path", "required": true, "schema": {"type": "string"}}) }
         for f in _fields(o.query) {
             var inner = f.type
             var need = true
@@ -234,7 +234,7 @@ let _SCRIPT = "document.querySelectorAll('textarea').forEach(t=>t.value=JSON.str
 // Yo'llar ro'yxati, har birini shu yerdan sinab ko'rsa bo'ladi.
 fn page(name: str, ops: List[Op], file: str) -> str {
     var out = ""
-    for o in _listed(ops) {
+    for o in listed(ops) {
         var names: List[str] = []
         for f in _fields(o.query) { names.push(f.name) }
         var body = ""
@@ -252,7 +252,7 @@ fn page(name: str, ops: List[Op], file: str) -> str {
         }
         let who = if o.roles.len > 0 { " <small>rol: {text.html(o.roles.join(", "))}</small>" } else if o.user { " <small>kirganlar uchun</small>" } else { "" }
         let scope = if o.scopes.len > 0 { " <small>token: {text.html(o.scopes.join(", "))}</small>" } else { "" }
-        out += "<details><summary><b>{o.method}</b> <code>{text.html(_path(o.path))}</code> {text.html(o.about)}{who}{scope}</summary><form data-method=\"{o.method}\" data-path=\"{text.html(_path(o.path))}\">{sent}{got}{_inputs("path", _params(o.path))}{_inputs("query", names)}{body}<button>Yuborish</button><output></output></form></details>"
+        out += "<details><summary><b>{o.method}</b> <code>{text.html(_path(o.path))}</code> {text.html(o.about)}{who}{scope}</summary><form data-method=\"{o.method}\" data-path=\"{text.html(_path(o.path))}\">{sent}{got}{_inputs("path", path_names(o.path))}{_inputs("query", names)}{body}<button>Yuborish</button><output></output></form></details>"
     }
     return "<!doctype html><html lang=\"uz\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{text.html(name)} API</title><style>{_STYLE}</style><h1>{text.html(name)} API</h1><p><a href=\"{text.html(file)}\">OpenAPI fayli</a></p><label>Token (shart emas, kirgan bo'lsangiz cookie ishlatiladi) <input id=\"token\" type=\"password\" autocomplete=\"off\"></label>{out}<script>{_SCRIPT}</script></html>"
 }

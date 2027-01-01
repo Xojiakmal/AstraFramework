@@ -1,5 +1,5 @@
 #!/bin/sh
-# Hujjatdagi har bir to'liq `raven` namunasi namuna blog ichida tekshiriladi: sh tests/docs.sh
+# Hujjatdagi har bir to'liq `raven` namunasi (AGENTS.md dagisi ham) namuna blog ichida tekshiriladi: sh tests/docs.sh
 cd "$(dirname "$0")/.." || exit 1
 RAVEN=${RAVEN:-raven}
 T=$(mktemp -d)
@@ -9,7 +9,7 @@ awk -v dir="$T/p" '
     /^```raven$/ { n++; f = dir "/doc_" n ".rv"; print FILENAME ":" FNR > (dir "/doc_" n ".at"); next }
     /^```/ { if (f) close(f); f = "" }
     f { print > f }
-' README.md docs/*.md
+' README.md docs/*.md template/AGENTS.md
 cd "$T/p" || exit 1
 bad=0
 for f in doc_*.rv; do

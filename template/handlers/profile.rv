@@ -3,6 +3,7 @@ import astra/app
 import astra/auth
 import astra/date
 import astra/mail
+import astra/oauth
 import astra/text
 import astra/totp
 import json
@@ -27,6 +28,10 @@ fn _page(c: app.Ctx, more: Map[str, json.Json], wrong: Map[str, str]) -> Result[
     var open: List[json.Json] = []
     for s in auth.sessions(c.db, c.req, me.id)? { open.push({"id": s.id, "agent": s.agent, "ip": s.ip, "seen": date.format(s.seen, zone, "%Y-%m-%d %H:%M"), "current": s.current}) }
     all["sessions"] = json.Json.list(open)
+    var social: List[json.Json] = []
+    for x in oauth.ready(c.settings()) { social.push({"label": x.label, "url": c.sign("/auth/{x.name}/link?user={me.id}", 3600)?}) }
+    all["social"] = json.Json.list(social)
+    all["linked"] = oauth.accounts(c.db, me.id)?
     var rep = c.page("account/profile.html", all)?
     if wrong.len > 0 { rep.status = 422 }
     // Kalit va zaxira kodlar brauzer keshida qolmasin.
