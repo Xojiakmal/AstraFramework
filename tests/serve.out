@@ -1,0 +1,17 @@
++ migrations/0001_create_users.json
+  users jadvali yaratiladi
+  users(email) indeksi qo'shiladi
++ 0001_create_users
+salom ["a", "b d"] 0
+bir|a # b||true
+xato 404: Topilmadi
+ipv6 5x401 2x429
+qisqa ipv6 5x401 2x429
+tarmoqlar 7x401 0x429
+bitta ip 30x401 2x429
+bitta login 100x401 2x429
+200 kirdi
+426
+"salom" 1 true
+true
+some(ok)

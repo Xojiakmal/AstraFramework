@@ -75,12 +75,14 @@ fn clean(db: sql.Db) -> Result[void] {
 }
 
 // So'rov egasining raqami: `Authorization: Bearer ...` yoki sessiya cookie'si bo'yicha. Kirmagan bo'lsa, 401.
-fn user(db: sql.Db, r: web.Req) -> Result[int] {
+// `table`: foydalanuvchilar jadvali, undan o'chirilgan odamning sessiya va tokeni ham ishlamaydi. Bo'sh bo'lsa, tekshirilmaydi.
+fn user(db: sql.Db, table: str, r: web.Req) -> Result[int] {
     let now = orm.now()
+    let alive = fn(of: str) -> str { return if table == "" { "" } else { " and exists(select 1 from \"{table}\" where \"{table}\".id = {of}.user_id)" } }
     match r.header("authorization") {
         some(h) => {
             if h.lower().starts_with("bearer ") {
-                let rows: List[Seen] = db.select("select user_id, 0 as seen from astra_tokens where token = ? and (until = 0 or until > ?)", [crypto.sha256(h.slice(7, h.len).trim()), now])?
+                let rows: List[Seen] = db.select("select user_id, 0 as seen from astra_tokens where token = ? and (until = 0 or until > ?){alive("astra_tokens")}", [crypto.sha256(h.slice(7, h.len).trim()), now])?
                 if rows.len == 0 { return web.fail(401, "Token noto'g'ri yoki muddati o'tgan") }
                 return ok(rows[0].user_id)
             }
@@ -89,7 +91,7 @@ fn user(db: sql.Db, r: web.Req) -> Result[int] {
     }
     let token = _session(r)
     if token == "" { return web.fail(401, "Avval kiring") }
-    let rows: List[Seen] = db.select("select user_id, seen from astra_sessions where token = ? and until > ? and seen > ?", [token, now, now - _IDLE])?
+    let rows: List[Seen] = db.select("select user_id, seen from astra_sessions where token = ? and until > ? and seen > ?{alive("astra_sessions")}", [token, now, now - _IDLE])?
     if rows.len == 0 { return web.fail(401, "Avval kiring") }
     // Har so'rovda bazaga yozilmaydi.
     if now - rows[0].seen > 3600 { db.exec("update astra_sessions set seen = ? where token = ?", [now, token])? }
@@ -98,7 +100,7 @@ fn user(db: sql.Db, r: web.Req) -> Result[int] {
 
 // ---- Parol ----
 
-// Parolni qo'yadi yoki almashtiradi. Eski sessiyalar yopiladi.
+// Parolni qo'yadi yoki almashtiradi. Eski sessiyalar yopiladi, API tokenlar qoladi (`revoke_all`).
 fn set_password(db: sql.Db, user: int, password: str) -> Result[void] {
     if password == "" { return err("parol bo'sh bo'lmasin") }
     let hash = crypto.hash_password(password)
@@ -143,6 +145,11 @@ fn tokens(db: sql.Db, user: int) -> Result[List[Token]] { return db.select("sele
 
 // Bekor qilingan bo'lsa, true. Birovning tokeniga tegmaydi.
 fn revoke(db: sql.Db, user: int, id: int) -> Result[bool] { return ok(db.exec("delete from astra_tokens where id = ? and user_id = ?", [id, user])? > 0) }
+
+fn revoke_all(db: sql.Db, user: int) -> Result[void] {
+    db.exec("delete from astra_tokens where user_id = ?", [user])?
+    return ok()
+}
 
 // ---- Rol ----
 

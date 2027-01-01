@@ -22,6 +22,7 @@ GET    /api  [kirgan]
 GET    /api/posts  [kirgan]
 POST   /api/posts  [kirgan]  Yangi maqola
 GET    /api/none  [kirgan]
+GET    /api/tag/:name  [kirgan]
 GET    /api/admin/count  [admin]
 DELETE /api/admin/users/:id  [admin]
 ok
@@ -32,7 +33,7 @@ err(Error(message: "noma'lum buyruq: yoq"))
 {"error":"Ma'lumotlar noto'g'ri to'ldirilgan","fields":{"email":"Email noto'g'ri","password":"Kamida 8 ta belgi bo'lsin","name":"To'ldirilishi shart"}}
 409 {"error":"Bunday yozuv allaqachon bor"}
 400
-303 /login?next=/api/posts%3Fq%3Da%2520b%26page%3D1
+303 /login?next=/api/posts%3Fq%3Da%2520b%26page%3D1 /login?next=/api/tag/a%253Fb%2523%2525%3Fx%3D1%26x%3D2%26q%3D%2526
 303 /api
 200 cba true
 /

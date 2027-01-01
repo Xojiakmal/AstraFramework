@@ -11,8 +11,8 @@ http:// false
 javascript:alert(1) false
 HTTP://A true
 https://a b false
-{"t": "To'ldirilishi shart", "n": "Ko'pi bilan 5 ta belgi bo'lsin", "o": "Mumkin bo'lgan qiymatlar: a, b", "q": "To'ldirilishi shart"} err(Error(message: "t: To'ldirilishi shart\nn: Ko'pi bilan 5 ta belgi bo'lsin\no: Mumkin bo'lgan qiymatlar: a, b\nq: To'ldirilishi shart", code: 422)) ok
-{"t": "a b", "n": "c: d"} {} {}
+{"t": "To'ldirilishi shart", "n": "Ko'pi bilan 5 ta belgi bo'lsin", "o": "Mumkin bo'lgan qiymatlar: a, b", "q": "To'ldirilishi shart"} err(Error(message: "Ma'lumotlar noto'g'ri to'ldirilgan\nt: To'ldirilishi shart\nn: Ko'pi bilan 5 ta belgi bo'lsin\no: Mumkin bo'lgan qiymatlar: a, b\nq: To'ldirilishi shart", code: 422)) ok
+{} {} {}
 1970-01-01 00:00:00 payshanba 1-yanvar % true
 2000-02-29 00:00:00 seshanba 29-fevral % true
 2026-12-31 23:59:59 payshanba 31-dekabr % true

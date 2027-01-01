@@ -70,26 +70,29 @@ fn errors(checks: List[Check]) -> Map[str, str] {
     return out
 }
 
+let _BAD = "Ma'lumotlar noto'g'ri to'ldirilgan"
+
 // Bitta xato ham bo'lsa, 422: mijoz `{"error": ..., "fields": {"title": ...}}` oladi.
 fn all(checks: List[Check]) -> Result[void] {
     let bad = errors(checks)
     if bad.len == 0 { return ok() }
-    var lines: List[str] = []
-    for k, v in bad { lines.push("{k}: {v.replace("\n", " ")}") }
+    var lines = [_BAD]
+    for k, v in bad {
+        if k == "" or k.contains(":") or k.contains("\n") { return err("maydon nomi noto'g'ri: `{k}`") }
+        lines.push("{k}: {v.replace("\n", " ")}")
+    }
     return web.fail(422, lines.join("\n"))
 }
 
 // `all` xatosining matnini maydonlarga ajratadi. Boshqa matnda bo'sh.
 fn fields(text: str) -> Map[str, str] {
     var out: Map[str, str] = {}
-    for line in text.split("\n") {
+    let lines = text.split("\n")
+    if lines[0] != _BAD { return out }
+    for line in lines.slice(1, lines.len) {
         match line.find(": ") {
-            some(at) => {
-                let k = line.slice(0, at)
-                if k == "" or k.contains(" ") { return {} }
-                out[k] = line.slice(at + 2, line.len)
-            }
-            none => return {}
+            some(at) => { out[line.slice(0, at)] = line.slice(at + 2, line.len) }
+            none => {}
         }
     }
     return out

@@ -94,6 +94,7 @@ fn api(g: app.App) -> Result[app.App] {
     a.post("/posts", create)
     a.doc("Yangi maqola", 201)
     a.get("/none", fn(c: app.Ctx) -> Result[Option[Post]] { return ok(none) })
+    a.get("/tag/:name", fn(c: app.Ctx) -> Result[str] { return c.req.arg("name") })
     a.group("/admin", admin)?
     return ok(a)
 }
@@ -128,7 +129,7 @@ fn flow(t: test.Client) -> Result[void] {
     test.status(t.form("/login", {"email": "a@a.uz", "password": "xato"})?, 401)?
     test.status(t.form("/login", {"email": "yoq@a.uz", "password": "xato"})?, 401)?
     let guest = t.page("/api/posts?q=a%20b&page=1")?
-    print(guest.status, guest.headers["location"])
+    print(guest.status, guest.headers["location"], t.page("/api/tag/a%3Fb%23%25?x=1&x=2&q=%26")?.headers["location"])
     test.status(t.get("/api/posts?q=&page=1")?, 401)?
     let inside = t.form("/login?next=%2Fapi", {"email": "a@a.uz", "password": "maxfiy-parol"})?
     print(inside.status, inside.headers["location"])
@@ -150,11 +151,20 @@ fn flow(t: test.Client) -> Result[void] {
     print(u.get("/api/admin/count")?.body, auth.roles(t.db, id)?)
     print(u.delete("/api/admin/users/{id}")?.body, u.delete("/api/admin/users/x")?.status)
     let other = users(t.db).create({"email": "b@a.uz", "name": "B"})?
+    // O'chirilgan odamning sessiyasi, tokeni va roli ham ishlamaydi.
+    auth.grant(t.db, other.id, "admin")?
+    let b = t.as_user(other.id)?
+    let pass = auth.token(t.db, other.id, "telefon", 0)?
+    test.status(b.get("/api/admin/count")?, 200)?
     print(u.delete("/api/admin/users/{other.id}")?.status)
+    test.status(b.get("/api/admin/count")?, 401)?
+    test.status(t.request("GET", "/api", {"Authorization": "Bearer {pass}"}, "")?, 401)?
 
     let key = auth.token(t.db, id, "telefon", 0)?
     print(t.request("GET", "/api", {"Authorization": "Bearer {key}"}, "")?.status, t.request("GET", "/api", {"Authorization": "Bearer x"}, "")?.status)
     let all = auth.tokens(t.db, id)?
+    test.equal(check.fields("Narxi: 5 ming\nholati: yaxshi").len, 0)?
+    test.that(check.all([check.that("a: b", false, "x")]).is_err(), "maydon nomi")?
     print(all[0].name, auth.revoke(t.db, id + 1, all[0].id)?, auth.revoke(t.db, id, all[0].id)?)
     print(t.request("GET", "/api", {"Authorization": "Bearer {key}"}, "")?.status)
 

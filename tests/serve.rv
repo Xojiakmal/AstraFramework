@@ -1,0 +1,166 @@
+// Haqiqiy portda: `.env`, xato sahifasi, kirish cheklovi, yopiq WebSocket va to'xtash.
+// Dastur o'zini `server` argumenti bilan alohida papkada yoqadi.
+import astra/app
+import astra/auth
+import astra/migrate
+import astra/orm
+import astra/test
+import crypto
+import fs
+import http
+import os
+import sql
+import web
+
+struct User { id: int, email: str }
+
+struct Login { email: str, password: str }
+
+fn users(db: sql.Db) -> orm.Table[User] { return orm.table(db, "users") }
+
+fn login(c: app.Ctx, f: Login) -> Result[web.Reply] {
+    let id = c.attempt("users", "email", f.email, f.password)?
+    var rep = web.text(200, "kirdi")?
+    c.login(id, &rep)?
+    return ok(rep)
+}
+
+// Chiqib ketgan odamni ulanish davomida biladi.
+fn live(c: app.Ctx, ws: web.Socket) -> Result[void] {
+    ws.send("{c.vars["salom"]} {c.user()?}")
+    while ws.is_open() {
+        let _ = c.user()?
+        os.sleep(0.02)
+    }
+    return ok()
+}
+
+fn build() -> Result[app.App] {
+    var a = app.new()?
+    a.error_view = "xato.html"
+    a.model(users(a.db), [migrate.unique("email")])
+    a.use(fn(c: app.Ctx, next: fn(app.Ctx) -> Result[web.Reply]) -> Result[web.Reply] {
+        var x = c
+        x.vars["salom"] = "salom"
+        return next(x)
+    })
+    a.form("/login", login)
+    a.page("/env", fn(c: app.Ctx) -> Result[web.Reply] { return web.text(200, "{c.env("BIR")?}|{c.env("IKKI")?}|{c.env("UCH")?}|{c.env("YOQ").is_err()}") })
+    a.group("/in", fn(g: app.App) -> Result[app.App] {
+        var x = g
+        x.need("admin")
+        x.ws("/live", live)
+        return ok(x)
+    })?
+    a.command("salom", "salom beradi", fn(a: app.App, rest: List[str]) -> Result[void] {
+        let n = users(a.db).count()?
+        print("salom {rest} {n}")
+        return ok()
+    })
+    return ok(a)
+}
+
+fn attempt(base: str, ip: str, email: str, password: str) -> Result[http.Response] {
+    return http.request("POST", "{base}/login", {"X-Forwarded-For": ip, "Content-Type": "application/x-www-form-urlencoded"}, "email={app.escape(email)}&password={password}", 10.0)
+}
+
+fn some_codes(base: str, from: int, n: int, ip: fn(int) -> str, email: fn(int) -> str, out: Channel[int]) {
+    for i in from..n {
+        if i % 8 == from {
+            match attempt(base, ip(i), email(i), "xato") {
+                ok(r) => out.send(r.status)
+                err(_) => out.send(0)
+            }
+        }
+    }
+}
+
+// Shuncha urinishdan nechtasi qaysi kodni olgan, 8 tadan parallel.
+fn codes(base: str, n: int, ip: fn(int) -> str, email: fn(int) -> str) -> str {
+    let out: Channel[int] = channel(n)
+    for k in 0..8 { spawn some_codes(base, k, n, ip, email, out) }
+    var wrong = 0
+    var refused = 0
+    for _ in 0..n {
+        match out.recv().or_else(0) {
+            401 => wrong += 1
+            429 => refused += 1
+            _ => {}
+        }
+    }
+    return "{wrong}x401 {refused}x429"
+}
+
+fn sh(text: str) -> Result[void] {
+    let code = os.run("sh", ["-c", text])?
+    return if code == 0 { ok() } else { err("sh: {code}: {text}") }
+}
+
+fn check(dir: str) -> Result[void] {
+    fs.mkdir("{dir}/templates")?
+    fs.write("{dir}/templates/xato.html", "xato \{\{ code \}\}: \{\{ error \}\}")?
+    fs.write("{dir}/.env", "# izoh\nDATABASE_URL=\"sqlite:app.db\" # baza\nPORT=0\nexport BIR = bir # izoh\nIKKI='a # b'\nUCH=\n")?
+    let me = "cd {dir} && exec /proc/$PPID/exe"
+    sh("{me} make:migration")?
+    sh("{me} migrate")?
+    sh("{me} salom a 'b d'")?
+    let db = sql.open("sqlite:{dir}/app.db")?
+    let u = users(db).create({"email": "a@a.uz"})?
+    auth.set_password(db, u.id, "maxfiy-parol")?
+    auth.grant(db, u.id, "admin")?
+
+    let done: Channel[Result[void]] = channel(1)
+    spawn serve("echo $$ > {dir}/pid; {me} serve > {dir}/log 2>&1", done)
+    var base = ""
+    for _ in 0..500 {
+        if base == "" {
+            os.sleep(0.02)
+            for line in fs.read("{dir}/log").or_else("").split("\n") {
+                if line.starts_with("http://") { base = line.replace("localhost", "127.0.0.1") }
+            }
+        }
+    }
+    if base == "" { return err("server yoqilmadi: {fs.read("{dir}/log").or_else("")}") }
+
+    print(http.get("{base}/env")?.body)
+    print(http.request("GET", "{base}/yoq", {"Accept": "text/html"}, "", 10.0)?.body)
+
+    // Bitta /64 ichidagi manzillar bitta odam, boshqa tarmoq esa alohida sanaladi.
+    print("ipv6", codes(base, 7, fn(i: int) -> str { return "2001:db8:1:2::{i + 1}" }, fn(i: int) -> str { return "x@a.uz" }))
+    print("qisqa ipv6", codes(base, 7, fn(i: int) -> str { return "2001:db8::{i + 1}" }, fn(i: int) -> str { return "x@a.uz" }))
+    print("tarmoqlar", codes(base, 7, fn(i: int) -> str { return "2001:db8:5:{i + 1}::1" }, fn(i: int) -> str { return "y@a.uz" }))
+    print("bitta ip", codes(base, 32, fn(i: int) -> str { return "10.0.0.1" }, fn(i: int) -> str { return "u{i}@a.uz" }))
+    print("bitta login", codes(base, 102, fn(i: int) -> str { return "10.1.{i}.1" }, fn(i: int) -> str { return if i % 2 == 0 { "Z@a.uz" } else { "z@a.uz " } }))
+
+    let inside = attempt(base, "10.2.0.1", "a@a.uz", "maxfiy-parol")?
+    print(inside.status, inside.body)
+    let cookie = inside.headers["set-cookie"].split(";")[0]
+    print(http.request("GET", "{base}/in/live", {"Accept": "application/json"}, "", 10.0)?.status)
+    let got: Channel[Result[int]] = channel(1)
+    spawn listen("{base.replace("http", "ws")}/in/live", cookie, "{dir}/ws", got)
+    for _ in 0..250 {
+        if fs.read("{dir}/ws").or_else("") == "" { os.sleep(0.02) }
+    }
+    print(fs.read("{dir}/ws")?, got.try_recv().is_none())
+    auth.logout_all(db, u.id)?
+    print(got.recv().is_some())
+    db.close()
+
+    sh("kill -TERM $(cat {dir}/pid)")?
+    print(done.recv())
+    return ok()
+}
+
+fn serve(cmd: str, done: Channel[Result[void]]) { done.send(sh(cmd)) }
+
+// Server ulanishni yopguncha eshitadi.
+fn listen(url: str, cookie: str, out: str, done: Channel[Result[int]]) { done.send(os.run("curl", ["-sN", "-m", "20", "-H", "Cookie: {cookie}", "-o", out, url])) }
+
+fn main() -> Result[void] {
+    if args().len > 0 { return build()?.run() }
+    let dir = "/tmp/astra-serve-{crypto.token()}"
+    fs.mkdir(dir)?
+    let r = check(dir)
+    sh("rm -rf {dir}")?
+    return r
+}

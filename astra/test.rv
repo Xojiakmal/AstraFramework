@@ -31,7 +31,7 @@ let _PASSED = -7919
 fn run(build: fn(app.App) -> Result[app.App], cases: List[Case]) -> Result[void] {
     let url = os.env("TEST_DATABASE_URL").or_else("sqlite::memory:")
     var start = app.open(url)?
-    if not url.contains(":memory:") and start.env("DATABASE_URL").or_else("") == url { return err("TEST_DATABASE_URL asosiy baza bilan bir xil") }
+    if not url.contains(":memory:") and start.env("DATABASE_URL").or_else(app.DATABASE) == url { return err("TEST_DATABASE_URL asosiy baza bilan bir xil") }
     start.log = false
     start.limits = false
     let a = build(start)?

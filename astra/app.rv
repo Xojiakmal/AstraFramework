@@ -3,6 +3,7 @@ import astra/auth
 import astra/check
 import astra/migrate
 import astra/orm
+import crypto
 import fs
 import json
 import os
@@ -18,6 +19,7 @@ struct Ctx {
     // Middleware qo'shadigan qiymatlar: `c.page` ularni shablonga ham beradi.
     vars: Map[str, json.Json]
     _env: Map[str, str]
+    _users: str
     _user: int
     _status: int
     _limits: bool
@@ -28,6 +30,7 @@ struct State {
     _db: sql.Db
     _vars: Map[str, json.Json]
     _env: Map[str, str]
+    _users: str
     _user: int
     _limits: bool
 }
@@ -38,18 +41,19 @@ fn _ctx(r: web.Req, s: State, status: int) -> Ctx {
         db: s._db,
         vars: s._vars,
         _env: s._env,
+        _users: s._users,
         _user: s._user,
         _status: status,
         _limits: s._limits
     )
 }
 
-fn _state(c: Ctx) -> State { return State(_db: c.db, _vars: c.vars, _env: c._env, _user: c._user, _limits: c._limits) }
+fn _state(c: Ctx) -> State { return State(_db: c.db, _vars: c.vars, _env: c._env, _users: c._users, _user: c._user, _limits: c._limits) }
 
 // Kirgan foydalanuvchi raqami. Kirmagan bo'lsa, 401.
 fn Ctx.user(self) -> Result[int] {
     if self._user > 0 { return ok(self._user) }
-    return auth.user(self.db, self.req)
+    return auth.user(self.db, self._users, self.req)
 }
 
 // Kirgan va shu rolga ega.
@@ -71,11 +75,29 @@ fn Ctx.login(self, user: int, inout rep: web.Reply) -> Result[void] { return aut
 
 fn Ctx.logout(self, inout rep: web.Reply) -> Result[void] { return auth.logout(self.db, self.req, &rep) }
 
-// Login va parolni tekshiradi, urinishlar soni cheklangan: `c.attempt("users", "email", f.email, f.password)?`.
+// IPv6'da bitta odamga kamida /64 tarmoq beriladi, shuning uchun manzilning o'zi emas, tarmog'i sanaladi.
+fn _net(ip: str) -> str {
+    if not ip.contains(":") { return ip }
+    if ip.contains(".") { return ip.replace("::ffff:", "") }
+    let halves = ip.split("::")
+    var parts = halves[0].split(":")
+    if halves.len == 2 {
+        let tail = halves[1].split(":")
+        while parts.len + tail.len < 8 { parts.push("0") }
+        parts = parts + tail
+    }
+    return parts.slice(0, min(4, parts.len)).join(":")
+}
+
+// Login va parolni tekshiradi, urinishlar soni cheklangan: bitta tarmoqdan daqiqada 30 ta, shundan bitta loginga 5 ta,
+// hamma joydan bitta loginga soatiga 100 ta. `c.attempt("users", "email", f.email, f.password)?`.
 fn Ctx.attempt(self, table: str, col: str, login: str, password: str) -> Result[int] {
     if self._limits {
-        web.allow("astra-login {self.req.ip}", 30, 60)?
-        web.allow("astra-login {self.req.ip} {login.lower()}", 5, 60)?
+        let from = _net(self.req.ip)
+        let to = crypto.sha256(login.trim().lower())
+        web.allow("astra-login {from}", 30, 60)?
+        web.allow("astra-login {from} {to}", 5, 60)?
+        web.allow("astra-login-to {to}", 100, 3600)?
     }
     return auth.attempt(self.db, table, col, login, password)
 }
@@ -148,6 +170,9 @@ struct Command {
     _run: fn(App, List[str]) -> Result[void]
 }
 
+// DATABASE_URL berilmaganda ishlatiladigan baza.
+let DATABASE = "sqlite:app.db"
+
 struct App {
     db: sql.Db
     url: str
@@ -163,9 +188,11 @@ struct App {
     proxies: List[str]
     // Shablonlar papkasi, bo'lmasa ishlatilmaydi.
     views: str
+    // Foydalanuvchilar jadvali: undan o'chirilgan odam darhol chiqib ketadi.
+    users: str
     // Kirish sahifasi: brauzerdagi 401 shu yerga o'tkaziladi. Bo'sh bo'lsa, xato sahifasi ko'rinadi.
     login: str
-    // Xato sahifasi shabloni: `code`, `error` va `fields` beriladi.
+    // Xato sahifasi shabloni: `code`, `error` va `fields` beriladi, middleware qiymatlari (`vars`) yo'q.
     error_view: str
     migrations: str
     // Kirish urinishlarini cheklash. Faqat testlarda o'chiriladi.
@@ -189,7 +216,7 @@ fn new() -> Result[App] { return open("") }
 // Boshqa bazada: testlar uchun. `url` bo'sh bo'lsa, DATABASE_URL.
 fn open(url: str) -> Result[App] {
     let env = if fs.exists(".env") { _read_env(fs.read(".env")?)? } else { {} }
-    let at = if url != "" { url } else { _env(env, "DATABASE_URL").or_else("sqlite:app.db") }
+    let at = if url != "" { url } else { _env(env, "DATABASE_URL").or_else(DATABASE) }
     return ok(App(
         db: sql.open_with(at, _number(env, "DATABASE_POOL", 0)?)?,
         url: at,
@@ -202,6 +229,7 @@ fn open(url: str) -> Result[App] {
         cors: [],
         proxies: ["127.0.0.1", "::1"],
         views: "templates",
+        users: "users",
         login: "",
         error_view: "",
         migrations: "migrations",
@@ -435,7 +463,11 @@ fn App.group(inout self, prefix: str, build: fn(App) -> Result[App]) -> Result[v
         let run = s._run
         let need = done._user
         let roles = done._roles
-        self._sockets.push(Socket(path: s.path, _run: fn(c: Ctx, w: web.Socket) -> Result[void] { return run(if need { _allowed(c, roles)? } else { c }, w) }))
+        self._sockets.push(Socket(path: s.path, _run: fn(c: Ctx, w: web.Socket) -> Result[void] {
+            // `c` o'zgarmay uzatiladi: ulanish davomida `c.user()` chiqib ketganni darhol biladi.
+            if need { let _ = _allowed(c, roles)? }
+            return run(c, w)
+        }))
     }
     for s in done._statics {
         if done._user or done._uses.len > 0 { self._note("{s.prefix}: statik fayllar hammaga ochiq, yopiq guruhdan chiqaring") }
@@ -512,7 +544,7 @@ fn escape(s: str) -> str {
     return out
 }
 
-fn _error(r: web.Req, s: State, code: int, text: str, login: str, view: str) -> Result[web.Reply] {
+fn _error(r: web.Req, code: int, text: str, login: str, view: str) -> Result[web.Reply] {
     let fields = if code == 422 { check.fields(text) } else { {} }
     let short = if fields.len > 0 { "Ma'lumotlar noto'g'ri to'ldirilgan" } else { text }
     if not r.header("accept").or_else("").contains("text/html") {
@@ -521,12 +553,9 @@ fn _error(r: web.Req, s: State, code: int, text: str, login: str, view: str) -> 
         return web.json(code, body)
     }
     if code == 401 and login != "" and r.method == "GET" and r.path != login {
-        var q: List[str] = []
-        for k, v in r.query { q.push("{escape(k)}={escape(v)}") }
-        let to = if q.len == 0 { r.path } else { "{r.path}?{q.join("&")}" }
-        return web.redirect("{login}?next={escape(to)}")
+        return web.redirect("{login}?next={escape(r.url())}")
     }
-    if view != "" { return web.page(code, view, _merge(s._vars, {"code": code, "error": short, "fields": fields})) }
+    if view != "" { return web.page(code, view, {"code": code, "error": short, "fields": fields}) }
     let style = "body\{font:18px/1.5 system-ui,sans-serif;max-width:40rem;margin:15vh auto;padding:0 1rem\}h1\{font-size:4rem;margin:0\}p\{white-space:pre-wrap\}"
     return web.html(code, "<!doctype html><html lang=\"uz\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{code}</title><style>{style}</style><h1>{code}</h1><p>{_html(text)}</p></html>")
 }
@@ -536,7 +565,7 @@ fn _error(r: web.Req, s: State, code: int, text: str, login: str, view: str) -> 
 // `web` ilovasi: hamma yo'l va sozlama bilan, hali yoqilmagan.
 fn App.mount(self) -> Result[web.App[State]] {
     if self._wrong != "" { return err(self._wrong) }
-    var w = web.app(State(_db: self.db, _vars: {}, _env: self._env, _user: 0, _limits: self.limits))
+    var w = web.app(State(_db: self.db, _vars: {}, _env: self._env, _users: self.users, _user: 0, _limits: self.limits))
     w.host = self.host
     if self.workers > 0 { w.workers = self.workers }
     w.max_body = self.max_body
@@ -568,7 +597,7 @@ fn App.mount(self) -> Result[web.App[State]] {
     for x in self._statics { w.static(x.prefix, x.dir)? }
     let login = self.login
     let view = self.error_view
-    w.on_error(fn(r: web.Req, s: State, code: int, text: str) -> Result[web.Reply] { return _error(r, s, code, text, login, view) })
+    w.on_error(fn(r: web.Req, s: State, code: int, text: str) -> Result[web.Reply] { return _error(r, code, text, login, view) })
     return ok(w)
 }
 
