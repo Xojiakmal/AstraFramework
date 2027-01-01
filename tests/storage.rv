@@ -1,0 +1,127 @@
+// Fayl ombori: lokal papka, S3 imzosi (AWS hujjatidagi namunalar) va S3_TEST_URL berilsa, haqiqiy server.
+import astra/app
+import astra/env
+import astra/storage
+import bytes
+import crypto
+import fs
+import http
+import json
+import os
+import web
+
+fn build(x: app.App) -> Result[app.App] {
+    var a = x
+    a.log = false
+    a.max_upload = 40000000
+    a.storage()
+    a.route("POST", "/up", fn(c: app.Ctx) -> Result[web.Reply] { return web.text(201, c.disk()?.save(c.req.file("f")?, "u/rasm", ["image/*", "application/pdf"])?) })
+    a.page("/own/*key", fn(c: app.Ctx) -> Result[web.Reply] { return c.disk()?.reply(c.req.arg("key")?) })
+    return ok(a)
+}
+
+fn up(w: web.App[app.State], name: str, data: bytes.Bytes) -> Result[http.Response] {
+    var b = bytes.from("--XX\r\nContent-Disposition: form-data; name=\"f\"; filename=\"{name}\"\r\nContent-Type: text/html\r\n\r\n")
+    b.append(data)
+    b.append(bytes.from("\r\n--XX--\r\n"))
+    return http.upload("POST", "http://127.0.0.1:{w.port()}/up", {"Content-Type": "multipart/form-data; boundary=XX"}, b, 60.0)
+}
+
+fn says[T](what: str, r: Result[T]) {
+    match r {
+        ok(_) => print("{what}: o'tdi")
+        err(e) => print("{what}: {e.code} {e.message}")
+    }
+}
+
+// Ikkala ombor ham bir xil ishlashi kerak.
+fn tour(d: storage.Disk, w: web.App[app.State]) -> Result[void] {
+    let odd = "a/b c/o'zbek #1+%.txt"
+    let raw = bytes.from_list([0, 255, 31, 139, 10])
+    print(d.has(odd)?)
+    d.put(odd, raw, "text/plain")?
+    d.put(odd, raw, "text/plain")?
+    print("{d.has(odd)?} {d.get(odd)?.hex()} {d.has("a")?}")
+    let url = d.link(odd, 60)?
+    let full = if url.starts_with("/") { "http://127.0.0.1:{w.port()}{url}" } else { url }
+    let r = http.get(full)?
+    print("{r.status} {r.bytes().hex()} {r.headers.get_or("content-type", "").split(";")[0]}")
+    print(http.get(full.replace("%231", "%232"))?.status)
+    print(http.get("http://127.0.0.1:{w.port()}/own/a/b%20c/o%27zbek%20%231%2B%25.txt")?.bytes().hex())
+    print(http.get("http://127.0.0.1:{w.port()}/own/yoq.txt")?.status)
+    d.put("bo'sh.txt", bytes.Bytes(), "text/plain")?
+    print(d.get("bo'sh.txt")?.len)
+    d.delete(odd)?
+    d.delete(odd)?
+    print(d.has(odd)?)
+    says("yo'q fayl", d.get(odd))
+    for bad in ["", "/etc/passwd", "../x", "a/../../x", "a//b", ".env", "a/.git", "a\\b", "a\nb"] { says(json.encode(bad), d.put(bad, raw, "")) }
+    says("muddat", d.link("a", 604801))
+    // Yuklash: 20 MB S3'ga uch bo'lakda ketadi.
+    let png = bytes.from_hex("89504e470d0a1a0a")?
+    for size in [0, 20000000] {
+        // Tasodifiy 1 MB takrorlanadi: uning uzunligi bo'lak chegarasiga to'g'ri kelmaydi.
+        var data = png
+        let some_bytes = crypto.random(1000000)
+        while data.len < size { data.append(some_bytes) }
+        let res = up(w, "x.html", data)?
+        let key = res.body
+        print("{res.status} {key.starts_with("u/rasm/")} {key.ends_with(".png")} {key.len}")
+        let back = d.get(key)?
+        print("{back.len} {back == data}")
+        d.delete(key)?
+    }
+    let html = up(w, "x.png", bytes.from("<script>alert(1)</script>"))?
+    print("{html.status} {html.body}")
+    return ok()
+}
+
+fn main() -> Result[void] {
+    let b = storage.Bucket(url: "https://examplebucket.s3.amazonaws.com", region: "us-east-1", key: "AKIAIOSFODNN7EXAMPLE", secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+    let none_hash = crypto.sha256("")
+    let t = 1369353600
+    let end = fn(h: Map[str, str]) -> str { return h["authorization"].split("Signature=")[1] }
+    print(end(b.sign("GET", "test.txt", {}, {"range": "bytes=0-9"}, none_hash, t)) == "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41")
+    print(end(b.sign("PUT", "test$file.text", {}, {"date": "Fri, 24 May 2013 00:00:00 GMT", "x-amz-storage-class": "REDUCED_REDUNDANCY"}, crypto.sha256("Welcome to Amazon S3."), t)) == "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd")
+    print(end(b.sign("GET", "", {"lifecycle": ""}, {}, none_hash, t)) == "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543")
+    print(end(b.sign("GET", "", {"prefix": "J", "max-keys": "2"}, {}, none_hash, t)) == "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7")
+    print(b.link("test.txt", 86400, t))
+
+    for bad in ["STORAGE=ftp", "STORAGE=s3", "STORAGE=s3\nS3_URL=bucket"] { says(json.encode(bad), storage.open(env.parse(bad)?)) }
+
+    let dir = "/tmp/astra-storage-{crypto.token().slice(0, 8)}"
+    var a = app.open("sqlite::memory:")?
+    a.preset("APP_KEY", "0123456789abcdef0123456789abcdef")
+    a.preset("STORAGE_DIR", dir)
+    a = build(a)?
+    let w = a.mount()?
+    w.start(0)?
+    print("==== lokal")
+    tour(storage.open(a.settings())?, w)?
+    w.close()
+    print("====")
+    for f in fs.walk(dir)? { print(f.replace(dir, "")) }
+    fs.remove_all(dir)?
+    a.db.close()
+
+    // Haqiqiy S3: natija lokal bilan bir xil bo'lishi kerak, buni `tests/s3.sh` solishtiradi.
+    let s3 = os.env("S3_TEST_URL").or_else("")
+    if s3 == "" { return ok() }
+    print("==== s3")
+    var c = app.open("sqlite::memory:")?
+    c.preset("APP_KEY", "0123456789abcdef0123456789abcdef")
+    c.preset("STORAGE", "s3")
+    c.preset("S3_URL", s3)
+    c.preset("S3_KEY", "astrasinov")
+    c.preset("S3_SECRET", "astrasinov123")
+    let _ = storage.Bucket(url: s3, region: "us-east-1", key: "astrasinov", secret: "astrasinov123").call("PUT", "", {}, {}, bytes.Bytes())?
+    c = build(c)?
+    let v = c.mount()?
+    v.start(0)?
+    tour(storage.open(c.settings())?, v)?
+    print("====")
+    print("havolasiz: {http.get("{s3}/bo%27sh.txt")?.status}")
+    v.close()
+    c.db.close()
+    return ok()
+}

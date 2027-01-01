@@ -1,0 +1,332 @@
+// Fayl ombori: shu kompyuterdagi papka yoki S3 (AWS va unga mos serverlar). Kod ikkalasida bir xil, tanlov `.env` da:
+// STORAGE=local va STORAGE_DIR, yoki STORAGE=s3 va S3_URL, S3_REGION, S3_KEY, S3_SECRET.
+import astra/auth
+import astra/date
+import astra/env
+import astra/text
+import bytes
+import crypto
+import fs
+import http
+import os
+import web
+
+// Lokal fayl havolasi shu manzilda ochiladi: `a.storage()`.
+let PATH = "/storage"
+
+// Havolaning eng uzoq muddati, 7 kun: S3 bundan uzog'ini qabul qilmaydi.
+let _LONGEST = 604800
+
+// Shundan katta fayl S3'ga bo'laklab yuboriladi.
+let _PART = 8388608
+
+struct Bucket {
+    // Bucket'ning to'liq manzili: `https://rasmlar.s3.eu-central-1.amazonaws.com` yoki `http://127.0.0.1:9000/rasmlar`.
+    url: str
+    region: str
+    key: str
+    secret: str
+}
+
+struct Disk {
+    _dir: str
+    _s3: Option[Bucket]
+    _env: env.Env
+}
+
+fn open(e: env.Env) -> Result[Disk] {
+    let kind = e.get_or("STORAGE", "local")
+    if kind == "local" { return ok(Disk(_dir: e.get_or("STORAGE_DIR", "storage"), _s3: none, _env: e)) }
+    if kind != "s3" { return err("STORAGE `local` yoki `s3` bo'lsin: {kind}") }
+    let url = e.get("S3_URL")?.strip_suffix("/").or_else(e.get("S3_URL")?)
+    if not url.starts_with("https://") and not url.starts_with("http://") or url.contains("?") or url.contains("@") {
+        return err("S3_URL bucket'ning to'liq manzili bo'lsin: https://nom.s3.eu-central-1.amazonaws.com")
+    }
+    return ok(Disk(_dir: "", _s3: some(Bucket(url: url, region: e.get_or("S3_REGION", "us-east-1"), key: e.get("S3_KEY")?, secret: e.get("S3_SECRET")?)), _env: e))
+}
+
+// Ombordagi nom papkadan chiqib ketolmaydi: bo'sh, `.` bilan boshlangan bo'lak va boshqaruv belgilari mumkin emas.
+fn _checked(key: str) -> Result[str] {
+    var good = key.len > 0 and key.len <= 900 and not key.contains("\\")
+    for part in key.split("/") {
+        if part == "" or part.starts_with(".") or part.len > 200 { good = false }
+    }
+    for i in 0..key.len {
+        if key.byte(i) < 32 or key.byte(i) == 127 { good = false }
+    }
+    return if good { ok(key) } else { err("ombordagi nom noto'g'ri: {key}") }
+}
+
+fn _gone[T]() -> Result[T] { return web.fail(404, "Topilmadi") }
+
+// ---- Amallar ----
+
+// Bor bo'lsa, ustidan yozadi. `type` ni brauzer ko'radi: "text/csv". Lokal papkada u nomning kengaytmasidan aniqlanadi.
+fn Disk.put(self, key: str, data: bytes.Bytes, type: str) -> Result[void] {
+    let name = _checked(key)?
+    match self._s3 {
+        some(b) => {
+            let _ = _good(b.call("PUT", name, {}, {"content-type": type}, data)?)?
+            return ok()
+        }
+        none => {
+            let to = "{self._dir}/{name}"
+            _folder(to)?
+            // O'quvchi chala faylni ko'rmasin.
+            let tmp = "{self._dir}/.{crypto.token()}"
+            let r = _moved(bytes.write(tmp, data), tmp, to)
+            if not r.is_ok() { let _ = fs.remove(tmp) }
+            return r
+        }
+    }
+}
+
+fn _moved(wrote: Result[void], from: str, to: str) -> Result[void] {
+    wrote?
+    return fs.rename(from, to)
+}
+
+fn _folder(path: str) -> Result[void] {
+    let parts = path.split("/")
+    return fs.mkdir(parts.slice(0, parts.len - 1).join("/"))
+}
+
+// Yo'q bo'lsa, 404. Fayl to'liq xotiraga o'qiladi: kattasi uchun `link`.
+fn Disk.get(self, key: str) -> Result[bytes.Bytes] {
+    let name = _checked(key)?
+    match self._s3 {
+        some(b) => return ok(_good(b.call("GET", name, {}, {}, bytes.Bytes())?)?.bytes())
+        none => {
+            let path = "{self._dir}/{name}"
+            return if fs.exists(path) and not fs.is_dir(path) { bytes.read(path) } else { _gone() }
+        }
+    }
+}
+
+fn Disk.has(self, key: str) -> Result[bool] {
+    let name = _checked(key)?
+    match self._s3 {
+        some(b) => {
+            let r = b.call("HEAD", name, {}, {}, bytes.Bytes())?
+            if r.status == 404 { return ok(false) }
+            let _ = _good(r)?
+            return ok(true)
+        }
+        none => {
+            let path = "{self._dir}/{name}"
+            return ok(fs.exists(path) and not fs.is_dir(path))
+        }
+    }
+}
+
+// Yo'q bo'lsa, xato emas.
+fn Disk.delete(self, key: str) -> Result[void] {
+    let name = _checked(key)?
+    match self._s3 {
+        some(b) => {
+            let r = b.call("DELETE", name, {}, {}, bytes.Bytes())?
+            if r.status != 404 { let _ = _good(r)? }
+            return ok()
+        }
+        none => {
+            let path = "{self._dir}/{name}"
+            if not fs.exists(path) { return ok() }
+            return if fs.is_dir(path) { err("bu papka, fayl emas: {name}") } else { fs.remove(path) }
+        }
+    }
+}
+
+// Yuklangan faylni tasodifiy nom bilan saqlab, ombordagi nomini qaytaradi: `disk.save(f, "rasmlar", ["image/*", "application/pdf"])?`.
+// Turi mijoz yozgan nomga emas, tarkibiga qarab aniqlanadi. Ro'yxatda bo'lmasa, 400.
+fn Disk.save(self, file: web.File, folder: str, kinds: List[str]) -> Result[str] {
+    let kind = file.kind()
+    var good = false
+    for k in kinds {
+        if kind != "" and (k == kind or k.ends_with("/*") and kind.starts_with(k.slice(0, k.len - 1))) { good = true }
+    }
+    if not good { return web.fail(400, "Faqat shu turdagi fayllar mumkin: {kinds.join(", ")}") }
+    let ext = _ext(kind)
+    let dir = _checked(folder)?
+    match self._s3 {
+        some(b) => {
+            let name = "{dir}/{crypto.random(16).hex()}{ext}"
+            b.send(name, file, kind)?
+            return ok(name)
+        }
+        none => {
+            fs.mkdir("{self._dir}/{dir}")?
+            // Kengaytma mijoznikidan emas, aniqlangan turdan.
+            var f = file
+            f.name = ext
+            return ok("{dir}/{f.save("{self._dir}/{dir}", [ext])?}")
+        }
+    }
+}
+
+fn _ext(kind: str) -> str {
+    return match kind {
+        "image/jpeg" => ".jpg"
+        "audio/mpeg" => ".mp3"
+        "audio/mp4" => ".m4a"
+        "video/quicktime" => ".mov"
+        "application/gzip" => ".gz"
+        _ => ".{kind.split("/")[1]}"
+    }
+}
+
+// Faylni ochadigan muddatli havola, kirish so'ralmaydi: avval ruxsatni o'zingiz tekshiring. Ko'pi bilan 7 kun.
+// Lokal papkada saytning o'z manzili (`/storage/...`), S3'da bucket'niki.
+fn Disk.link(self, key: str, seconds: int) -> Result[str] {
+    let name = _checked(key)?
+    if seconds < 1 or seconds > _LONGEST { return err("havola muddati 1 soniyadan 7 kungacha bo'lsin: {seconds}") }
+    return match self._s3 {
+        some(b) => ok(b.link(name, seconds, date.now()))
+        none => auth.sign(self._env, "{PATH}/{text.escape(name)}", seconds)
+    }
+}
+
+// Shu faylning o'zi, javob bo'lib: `c.disk()?.reply(d.file)`. S3'da bir daqiqalik havolaga o'tkazadi.
+fn Disk.reply(self, key: str) -> Result[web.Reply] {
+    let name = _checked(key)?
+    var rep = match self._s3 {
+        some(b) => web.redirect(b.link(name, 60, date.now()))?
+        none => web.file("{self._dir}/{name}")?
+    }
+    rep.headers["Cache-Control"] = "private, no-store"
+    return ok(rep)
+}
+
+// `a.storage()` yo'li: manzil imzosi tekshirilgandan keyin.
+fn Disk.open_link(self, r: web.Req) -> Result[web.Reply] {
+    if self._s3.is_some() { return _gone() }
+    auth.signed(self._env, r)?
+    return self.reply(r.arg("key")?)
+}
+
+// ---- S3 ----
+
+fn _part(s: str) -> str { return text.escape(s).replace("/", "%2F") }
+
+fn _query(all: Map[str, str]) -> str {
+    var out: List[str] = []
+    for k, v in all { out.push("{_part(k)}={_part(v)}") }
+    return out.sorted().join("&")
+}
+
+fn _hash(s: str) -> str { return crypto.sha256_bytes(bytes.from(s)).hex() }
+
+// Server nomi va bucket yo'li. `Host` da odatiy port yozilmaydi.
+fn Bucket._where(self) -> List[str] {
+    let tls = self.url.starts_with("https://")
+    let rest = self.url.slice(if tls { 8 } else { 7 }, self.url.len)
+    let at = rest.find("/").or_else(rest.len)
+    let host = rest.slice(0, at).lower()
+    return [host.strip_suffix(if tls { ":443" } else { ":80" }).or_else(host), rest.slice(at, rest.len)]
+}
+
+fn Bucket._scope(self, time: int) -> str { return "{date.format(time, 0, "%Y%m%d")}/{self.region}/s3/aws4_request" }
+
+// AWS Signature Version 4. `headers` nomlari kichik harfda.
+fn Bucket._mark(self, method: str, path: str, query: str, headers: Map[str, str], hash: str, time: int) -> str {
+    let names = headers.keys().sorted()
+    var lines = ""
+    for n in names { lines += "{n}:{headers[n].trim()}\n" }
+    let ask = "{method}\n{path}\n{query}\n{lines}\n{names.join(";")}\n{hash}"
+    var key = bytes.from("AWS4{self.secret}")
+    for part in self._scope(time).split("/") { key = crypto.hmac_bytes(key, bytes.from(part)) }
+    return crypto.hmac_bytes(key, bytes.from("AWS4-HMAC-SHA256\n{_stamp(time)}\n{self._scope(time)}\n{_hash(ask)}")).hex()
+}
+
+fn _stamp(time: int) -> str { return date.format(time, 0, "%Y%m%dT%H%M%SZ") }
+
+// Imzolangan sarlavhalar. `hash`: tananing SHA-256 belgisi.
+fn Bucket.sign(self, method: str, name: str, query: Map[str, str], headers: Map[str, str], hash: str, time: int) -> Map[str, str] {
+    let at = self._where()
+    var all = headers
+    all["host"] = at[0]
+    all["x-amz-content-sha256"] = hash
+    all["x-amz-date"] = _stamp(time)
+    let mark = self._mark(method, "{at[1]}/{text.escape(name)}", _query(query), all, hash, time)
+    all["authorization"] = "AWS4-HMAC-SHA256 Credential={self.key}/{self._scope(time)},SignedHeaders={all.keys().sorted().join(";")},Signature={mark}"
+    // `Host` ni libcurl o'zi yozadi.
+    all.remove("host")
+    return all
+}
+
+// Kalitsiz ochiladigan GET havolasi.
+fn Bucket.link(self, name: str, seconds: int, time: int) -> str {
+    let at = self._where()
+    let query = _query({
+        "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+        "X-Amz-Credential": "{self.key}/{self._scope(time)}",
+        "X-Amz-Date": _stamp(time),
+        "X-Amz-Expires": str(seconds),
+        "X-Amz-SignedHeaders": "host"
+    })
+    let mark = self._mark("GET", "{at[1]}/{text.escape(name)}", query, {"host": at[0]}, "UNSIGNED-PAYLOAD", time)
+    return "{self.url}/{text.escape(name)}?{query}&X-Amz-Signature={mark}"
+}
+
+// So'rov. Server band bo'lsa yoki ulanish uzilsa, uch martagacha: POST dan boshqasini takrorlash bexatar.
+fn Bucket.call(self, method: str, name: str, query: Map[str, str], headers: Map[str, str], body: bytes.Bytes) -> Result[http.Response] {
+    let hash = crypto.sha256_bytes(body).hex()
+    let url = "{self.url}/{text.escape(name)}{if query.len > 0 { "?{_query(query)}" } else { "" }}"
+    var left = if method == "POST" { 0 } else { 2 }
+    while true {
+        var all = self.sign(method, name, query, headers, hash, date.now())
+        // Libcurl bo'sh tanada yozmaydi, AWS esa talab qiladi (411).
+        if method == "PUT" and body.len == 0 { all["content-length"] = "0" }
+        let r = http.upload(method, url, all, body, 120.0)
+        let again = match r {
+            ok(x) => x.status >= 500
+            err(_) => true
+        }
+        if not again or left == 0 { return r }
+        os.sleep(if left == 2 { 0.2 } else { 0.8 })
+        left -= 1
+    }
+    return err("S3 javob bermadi")
+}
+
+fn _tag(xml: str, name: str) -> str {
+    let a = xml.split("<{name}>")
+    return if a.len < 2 { "" } else { a[1].split("</{name}>")[0] }
+}
+
+fn _good(r: http.Response) -> Result[http.Response] {
+    if r.status == 404 and _tag(r.body, "Code") != "NoSuchBucket" { return _gone() }
+    if r.status < 200 or r.status > 299 { return err("S3: {r.status} {_tag(r.body, "Code")} {_tag(r.body, "Message")}".trim()) }
+    return ok(r)
+}
+
+// Yuklangan fayl. Kattasi bo'laklab: u xotiraga to'liq olinmaydi.
+fn Bucket.send(self, name: str, file: web.File, type: str) -> Result[void] {
+    if file.size <= _PART {
+        let _ = _good(self.call("PUT", name, {}, {"content-type": type}, file.slice(0, file.size))?)?
+        return ok()
+    }
+    let id = _tag(_good(self.call("POST", name, {"uploads": ""}, {"content-type": type}, bytes.Bytes())?)?.body, "UploadId")
+    if id == "" { return err("S3 bo'laklab yuklashni boshlamadi") }
+    let r = self._parts(name, file, id)
+    // Tashlab ketilgan bo'laklar uchun ham pul olinadi.
+    if not r.is_ok() { let _ = self.call("DELETE", name, {"uploadId": id}, {}, bytes.Bytes()) }
+    return r
+}
+
+fn Bucket._parts(self, name: str, file: web.File, id: str) -> Result[void] {
+    // S3'da ko'pi bilan 10000 ta bo'lak.
+    let step = max(_PART, file.size / 10000 + 1)
+    var list = ""
+    var n = 0
+    while n * step < file.size {
+        let data = file.slice(n * step, step)
+        if data.len != min(step, file.size - n * step) { return err("yuklangan fayl o'qilmadi") }
+        let r = _good(self.call("PUT", name, {"partNumber": str(n + 1), "uploadId": id}, {}, data)?)?
+        list += "<Part><PartNumber>{n + 1}</PartNumber><ETag>{text.html(r.headers.get_or("etag", ""))}</ETag></Part>"
+        n += 1
+    }
+    let done = _good(self.call("POST", name, {"uploadId": id}, {"content-type": "application/xml"}, bytes.from("<CompleteMultipartUpload>{list}</CompleteMultipartUpload>"))?)?
+    // Xato 200 kodi bilan ham kelishi mumkin.
+    if _tag(done.body, "ETag") == "" { return err("S3: {_tag(done.body, "Code")} {_tag(done.body, "Message")}") }
+    return ok()
+}

@@ -2,6 +2,7 @@
 /main
 /tests/main
 .env
+/storage/
 *.db
 *.db-shm
 *.db-wal

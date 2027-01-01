@@ -238,6 +238,36 @@ fn add(a: app.App) -> Result[app.App] {
 
 `web.stream` katta javobni xotirada yig'maydi. `web.events` brauzerdagi `new EventSource("/news")` uchun: `join` qilingan kanalga `c.publish` yuborgan hamma narsa o'zi boradi, `wait` ulanish yopilguncha kutadi. Bir tomonlama yangilik uchun WebSocket'dan sodda.
 
+## Fayl yuklash
+
+Yuklangan fayllar `c.disk()` omborida turadi. `.env` da `STORAGE=local` bo'lsa, bu `storage/` papkasi, `STORAGE=s3` bo'lsa, AWS S3 yoki unga mos server. Kod bir xil:
+
+```raven
+import astra/app
+import web
+
+fn upload(c: app.Ctx) -> Result[web.Reply] {
+    let id = c.user()?
+    let key = c.disk()?.save(c.req.file("rasm")?, "rasmlar/{id}", ["image/*", "application/pdf"])?
+    return web.json(201, {"key": key, "url": c.disk()?.link(key, 3600)?})
+}
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.max_upload = 50 * 1024 * 1024
+    x.storage()
+    x.route("POST", "/files", upload)
+    return ok(x)
+}
+```
+
+- `save` turini fayl nomidan emas, tarkibidan aniqlaydi, nomini o'zi tanlaydi va omborda turgan nomini qaytaradi. Shu nomni bazaga yozing. Matn, CSV va SVG tarkibidan tanilmaydi: ularni o'zingiz tekshirib, `put(nom, baytlar, tur)` bilan yozing.
+- `link(nom, soniya)` muddatli havola beradi, uni olgan har kim ochadi. Lokal papkada havolalarni `x.storage()` ochadi, `APP_KEY` kerak.
+- `reply(nom)` faylni shu so'rovning o'zida yuboradi, ruxsatni oldin tekshiring. Yana `get`, `has`, `delete` bor.
+- Navbatdagi ishda: `storage.open(j.env)?`.
+
+Forma hajmi `max_body` (10 MB) bilan cheklangan, faylli formaniki alohida: `max_upload`. Katta fayl xotirada emas, diskda yig'iladi, S3'ga 8 MB dan bo'laklab ketadi.
+
 ## Statik fayllar
 
 `a.static("/static", "static")` papkani ochadi. Shablonda `{{ asset("/static/style.css") }}` yozing: manzilga fayl mazmunining belgisi qo'shiladi (`/static/style.css?v=1f0c...`), brauzer uni bir yil qayta so'ramaydi, fayl o'zgarsa, yangisini oladi.

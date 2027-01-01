@@ -1,0 +1,36 @@
+true
+true
+true
+true
+https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404
+"STORAGE=ftp": 0 STORAGE `local` yoki `s3` bo'lsin: ftp
+"STORAGE=s3": 0 S3_URL sozlamasi berilmagan (.env)
+"STORAGE=s3\nS3_URL=bucket": 0 S3_URL bucket'ning to'liq manzili bo'lsin: https://nom.s3.eu-central-1.amazonaws.com
+==== lokal
+false
+true 00ff1f8b0a false
+200 00ff1f8b0a text/plain
+403
+00ff1f8b0a
+404
+0
+false
+yo'q fayl: 404 Topilmadi
+"": 0 ombordagi nom noto'g'ri: 
+"/etc/passwd": 0 ombordagi nom noto'g'ri: /etc/passwd
+"../x": 0 ombordagi nom noto'g'ri: ../x
+"a/../../x": 0 ombordagi nom noto'g'ri: a/../../x
+"a//b": 0 ombordagi nom noto'g'ri: a//b
+".env": 0 ombordagi nom noto'g'ri: .env
+"a/.git": 0 ombordagi nom noto'g'ri: a/.git
+"a\\b": 0 ombordagi nom noto'g'ri: a\b
+"a\nb": 0 ombordagi nom noto'g'ri: a
+b
+muddat: 0 havola muddati 1 soniyadan 7 kungacha bo'lsin: 604801
+201 true true 43
+8 true
+201 true true 43
+20000008 true
+400 {"error":"Faqat shu turdagi fayllar mumkin: image/*, application/pdf"}
+====
+/bo'sh.txt

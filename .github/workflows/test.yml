@@ -26,9 +26,9 @@ jobs:
         run: |
           cargo build --release --manifest-path raven/compiler/Cargo.toml
           echo "RAVEN=$PWD/raven/compiler/target/release/raven" >> "$GITHUB_ENV"
-      - name: Beshta baza
+      - name: Beshta baza va S3
         if: matrix.check == 'bazalar'
-        run: SANITIZE=1 sh tests/all.sh
+        run: SANITIZE=1 sh tests/all.sh && SANITIZE=1 sh tests/s3.sh
       - name: Format, CLI, hujjat va blog
         if: matrix.check == 'qolgani'
         run: |

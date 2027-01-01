@@ -12,6 +12,7 @@ import astra/openapi
 import astra/orm
 import astra/queue
 import astra/schedule
+import astra/storage
 import astra/text
 import astra/totp
 import astra/watch
@@ -247,6 +248,9 @@ fn Ctx.next(self, other: str) -> str {
 
 // Muhit o'zgaruvchisi, bo'lmasa `.env` dagi qiymat. Yo'q bo'lsa, xato.
 fn Ctx.env(self, name: str) -> Result[str] { return self._env.get(name) }
+
+// Fayl ombori (`astra/storage`): papka yoki S3, `.env` dagi STORAGE bo'yicha.
+fn Ctx.disk(self) -> Result[storage.Disk] { return storage.open(self._env) }
 
 // Xatni navbatga qo'yadi: `var m = mail.letter(u.email, "Salom")`, keyin `m.text`, `m.html`. Uni `work` buyrug'i yuboradi.
 fn Ctx.mail(self, m: mail.Letter) -> Result[void] { return mail.send(self.db, m) }
@@ -578,6 +582,16 @@ fn App.doc(inout self, about: str, status: int) {
 fn App.ws(inout self, path: str, f: fn(Ctx, web.Socket) -> Result[void]) { self._sockets.push(Socket(path: "{self._prefix}{path}", _run: f)) }
 
 fn App.static(inout self, prefix: str, dir: str) { self._statics.push(Static(prefix: "{self._prefix}{prefix}", dir: dir)) }
+
+// Lokal ombordagi faylga `link` bergan havolalarni ochadi: `/storage/...`. S3 o'zi ochadi, lekin chaqirsa ham bo'ladi.
+fn App.storage(inout self) {
+    match storage.open(self._env) {
+        ok(_) => {}
+        err(e) => self._note(e.message)
+    }
+    if self._prefix != "" { self._note("`storage` guruhdan tashqarida chaqiriladi") }
+    self.route("GET", "{storage.PATH}/*key", fn(c: Ctx) -> Result[web.Reply] { return c.disk()?.open_link(c.req) })
+}
 
 // Har so'rovni o'rab oladi: `fn(c, next)` ichida `next(c)` chaqiriladi. Guruhda faqat shu guruh yo'llari uchun.
 fn App.use(inout self, f: fn(Ctx, fn(Ctx) -> Result[web.Reply]) -> Result[web.Reply]) { self._uses.push(f) }
