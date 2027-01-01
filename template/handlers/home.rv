@@ -1,0 +1,10 @@
+import astra/app
+import web
+
+fn index(c: app.Ctx) -> Result[web.Reply] { return c.page("home.html", {}) }
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.page("/", index)
+    return ok(x)
+}

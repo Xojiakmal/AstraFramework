@@ -1,0 +1,4 @@
+import astra/app
+import site
+
+fn main() -> Result[void] { return site.build(app.new()?)?.run() }

@@ -114,14 +114,18 @@ fn _net(ip: str) -> str {
     return parts.slice(0, min(4, parts.len)).join(":")
 }
 
+// Shu tarmoqdan `seconds` ichida `times` martadan ko'p bo'lsa, 429: `c.allow("aloqa", 5, 3600)?`. Hisob xotirada.
+fn Ctx.allow(self, what: str, times: int, seconds: int) -> Result[void] {
+    return if self._limits { web.allow("{what} {_net(self.req.ip)}", times, seconds) } else { ok() }
+}
+
 // Login va parolni tekshiradi, urinishlar soni cheklangan: bitta tarmoqdan daqiqada 30 ta, shundan bitta loginga 5 ta,
 // hamma joydan bitta loginga soatiga 100 ta. `c.attempt("users", "email", f.email, f.password)?`.
 fn Ctx.attempt(self, table: str, col: str, login: str, password: str) -> Result[int] {
     if self._limits {
-        let from = _net(self.req.ip)
         let to = crypto.sha256(login.trim().lower())
-        web.allow("astra-login {from}", 30, 60)?
-        web.allow("astra-login {from} {to}", 5, 60)?
+        self.allow("astra-login", 30, 60)?
+        self.allow("astra-login {to}", 5, 60)?
         web.allow("astra-login-to {to}", 100, 3600)?
     }
     return auth.attempt(self.db, table, col, login, password)
@@ -129,6 +133,14 @@ fn Ctx.attempt(self, table: str, col: str, login: str, password: str) -> Result[
 
 // Shablon: `vars` va `data` birga beriladi, bir xil nomda `data` ustun.
 fn Ctx.page(self, name: str, data: json.Json) -> Result[web.Reply] { return web.page(200, name, _merge(self.vars, data)) }
+
+// Forma sahifasi: shablonga `old` (yozilgan qiymatlar) va `errors` (maydon xatolari, `check.errors`) beriladi.
+// Xato bo'lsa, javob kodi 422.
+fn Ctx.form(self, name: str, old: json.Json, errors: Map[str, str]) -> Result[web.Reply] {
+    var rep = self.page(name, {"old": old, "errors": errors})?
+    if errors.len > 0 { rep.status = 422 }
+    return ok(rep)
+}
 
 fn _merge(vars: Map[str, json.Json], data: json.Json) -> json.Json {
     var all = vars

@@ -1,0 +1,429 @@
+// `astra` buyrug'i: yangi loyiha, tayyor fayllar va loyiha buyruqlarini ishga tushirish.
+// ASTRA_HOME: o'rnatilgan `astra/` va `template/` papkalari turgan joy. RAVEN: raven dasturi.
+import fs
+import os
+
+fn _help() -> Result[void] {
+    print([
+        "Yangi loyiha:",
+        "  astra new NOM",
+        "",
+        "Loyiha papkasida:",
+        "  astra serve                     server, kod o'zgarsa o'zi yangilanadi",
+        "  astra test [so'z]               testlar",
+        "  astra make:model Post title:str body:text user_id:ref [--api]",
+        "  astra make:handler NOM          sahifa",
+        "  astra make:job NOM              fonda bajariladigan ish",
+        "  astra make:migration            modellardagi o'zgarishni migratsiyaga yozish",
+        "  astra migrate | rollback | status",
+        "  astra work                      navbat va jadval ishchisi",
+        "  astra schedule | routes | failed | retry | forget",
+        "  astra build [-o FAYL]           serverga qo'yiladigan bitta dastur",
+        "  astra update                    loyihadagi framework'ni o'rnatilgan versiyaga yangilash",
+        "",
+        "make:model maydonlari: NOM:TUR[:null][:unique][:index]",
+        "  turlar: str (255 belgigacha), text, int, float, bool, ref (NOM_id:ref yoki NOM_id:ref:JADVAL)",
+        "  --api: /api/NOMLAR yo'llari ham yoziladi"
+    ].join("\n"))
+    return ok()
+}
+
+let _KEYWORDS = "fn struct enum let var if else while for in match return break continue and or not true false inout self import extern spawn ok err some none print input args str int float bool min max channel panic"
+
+// Standart va Astra modullari hamda tayyor fayllardagi nomlar: loyiha moduli ular bilan to'qnashmasin.
+let _TAKEN = "fs os json http sqlite sql crypto web memo smtp again app auth cache check date env mail migrate openapi orm queue schedule test text main site build me index show create update delete add run push table data start"
+
+fn _raven() -> str { return os.env("RAVEN").or_else("raven") }
+
+fn _home() -> Result[str] {
+    let home = os.env("ASTRA_HOME").or_else("")
+    if home == "" or not fs.is_dir("{home}/template") { return err("Astra fayllari topilmadi, `install.sh` ni qayta ishga tushiring") }
+    return ok(home)
+}
+
+fn _sh(script: str, rest: List[str]) -> Result[void] {
+    let code = os.run("sh", ["-c", script, "astra"] + rest)?
+    return if code == 0 { ok() } else { err("bajarilmadi (kod {code})") }
+}
+
+fn _project() -> Result[void] {
+    if fs.exists("main.rv") and fs.is_dir("vendor/astra") { return ok() }
+    return err("bu papkada Astra loyihasi yo'q. Yangisi: astra new NOM")
+}
+
+// ---- Nomlar ----
+
+fn _all(text: str, allowed: str) -> bool {
+    for i in 0..text.len {
+        let b = text.byte(i)
+        let letter = (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57)
+        if not letter and (b > 127 or not allowed.contains(text.slice(i, i + 1))) { return false }
+    }
+    return true
+}
+
+// `BlogPost` va `blog-post` -> `blog_post`.
+fn _snake(name: str) -> str {
+    var out = ""
+    for i in 0..name.len {
+        let c = name.slice(i, i + 1)
+        if c == "-" { out += "_" } else {
+            if c != c.lower() and i > 0 and not out.ends_with("_") and name.slice(i - 1, i) == name.slice(i - 1, i).lower() { out += "_" }
+            out += c.lower()
+        }
+    }
+    return out
+}
+
+// `blog_post` -> `BlogPost`.
+fn _camel(name: str) -> str {
+    var out = ""
+    for p in name.split("_") {
+        if p != "" { out += p.slice(0, 1).upper() + p.slice(1, p.len) }
+    }
+    return out
+}
+
+fn _plural(name: str) -> str {
+    for end in ["s", "x", "z", "ch", "sh"] {
+        if name.ends_with(end) { return "{name}es" }
+    }
+    if name.ends_with("y") and name.len > 1 and not "aeiou".contains(name.slice(name.len - 2, name.len - 1)) { return "{name.slice(0, name.len - 1)}ies" }
+    return "{name}s"
+}
+
+fn _word(text: str) -> bool { return text != "" and text == text.lower() and _all(text, "_") and not "0123456789_".contains(text.slice(0, 1)) }
+
+// Modul nomi: kalit so'z, standart modul yoki loyihadagi boshqa modul bilan to'qnashmasin.
+fn _module(raw: str) -> Result[str] {
+    if not _all(raw, "_-") { return err("nom faqat lotin harflari, son va `_` dan iborat bo'lsin: {raw}") }
+    let name = _snake(raw)
+    if not _word(name) or name.len < 2 { return err("nom harfdan boshlansin va kamida ikki belgi bo'lsin: {raw}") }
+    if "{_KEYWORDS} {_TAKEN}".split(" ").contains(name) { return err("`{name}` nomi band, boshqasini tanlang") }
+    for dir in ["models", "handlers", "jobs"] {
+        if fs.exists("{dir}/{name}.rv") { return err("`{name}` nomli modul bor: {dir}/{name}.rv") }
+    }
+    return ok(name)
+}
+
+// ---- Yangi loyiha ----
+
+fn _new(rest: List[str]) -> Result[void] {
+    if rest.len != 1 or rest[0].starts_with("-") { return err("ishlatilishi: astra new NOM") }
+    let dir = if rest[0].len > 1 and rest[0].ends_with("/") { rest[0].slice(0, rest[0].len - 1) } else { rest[0] }
+    let parts = dir.split("/")
+    let name = parts[parts.len - 1]
+    if name == "" or not _all(name, "_-") { return err("loyiha nomi faqat lotin harflari, son, `-` va `_` dan iborat bo'lsin: {name}") }
+    if fs.exists(dir) { return err("{dir} allaqachon bor") }
+    let home = _home()?
+    _sh("mkdir -p \"$2/vendor\" && cp -R \"$1/template/.\" \"$2/\" && cp -R \"$1/astra\" \"$2/vendor/astra\" && mv \"$2/env.example\" \"$2/.env.example\" && mv \"$2/gitignore\" \"$2/.gitignore\"", [home, dir])?
+    let settings = fs.read("{dir}/.env.example")?.replace("APP_NAME=Astra\n", "APP_NAME={name}\n")
+    fs.write("{dir}/.env.example", settings)?
+    fs.write("{dir}/.env", settings)?
+    print("+ {dir}")
+    _sh("cd \"$1\" && \"$2\" --debug main.rv migrate", [dir, _raven()])?
+    print("\nTayyor. Endi:\n  cd {dir}\n  astra serve\nva brauzerda http://localhost:8000")
+    return ok()
+}
+
+// Loyihadagi nusxa to'liq almashtiriladi: eski versiyada bo'lib, yangisida yo'q fayl qolib ketmaydi.
+fn _update() -> Result[void] {
+    let home = _home()?
+    let was = fs.read("vendor/astra/VERSION").or_else("?").trim()
+    _sh("rm -rf vendor/.astra && cp -R \"$1/astra\" vendor/.astra && rm -rf vendor/astra && mv vendor/.astra vendor/astra", [home])?
+    print("vendor/astra: {was} -> {fs.read("vendor/astra/VERSION")?.trim()}")
+    return ok()
+}
+
+// ---- Tayyor fayllar ----
+
+fn _save(path: str, text: str) -> Result[void] {
+    if fs.exists(path) { return err("{path} allaqachon bor") }
+    match path.find("/") {
+        some(at) => fs.mkdir(path.slice(0, at))?
+        none => {}
+    }
+    fs.write(path, text)?
+    print("+ {path}")
+    return ok()
+}
+
+// Modulni `site.rv` ga ulaydi: `import` lar oxiriga va `return ok(a)` dan oldinga.
+fn _connect(dir: str, name: str) -> Result[void] {
+    let lines = fs.read("site.rv").or_else("").split("\n")
+    var last = -1
+    var end = -1
+    for i, line in lines {
+        if line.starts_with("import ") { last = i }
+        if line.trim() == "return ok(a)" and end < 0 { end = i }
+    }
+    if last < 0 or end < last {
+        print("site.rv ga o'zingiz qo'shing: `import {dir}/{name}` va `a = {name}.add(a)?`")
+        return ok()
+    }
+    var out = lines.slice(0, last + 1)
+    out.push("import {dir}/{name}")
+    out = out + lines.slice(last + 1, end)
+    out.push("    a = {name}.add(a)?")
+    out = out + lines.slice(end, lines.len)
+    fs.write("site.rv", out.join("\n"))?
+    print("~ site.rv")
+    return ok()
+}
+
+struct Field {
+    name: str
+    // str text int float bool ref
+    kind: str
+    table: str
+    null: bool
+    unique: bool
+    index: bool
+}
+
+fn _field(raw: str) -> Result[Field] {
+    let parts = raw.split(":")
+    let name = parts[0]
+    if not _word(name) or _KEYWORDS.split(" ").contains(name) { return err("maydon nomi noto'g'ri: {raw}") }
+    if ["id", "created_at", "updated_at"].contains(name) { return err("`{name}` o'zi qo'shiladi") }
+    let kind = parts.get(1).or_else("")
+    if not ["str", "text", "int", "float", "bool", "ref"].contains(kind) { return err("maydon `nom:tur` ko'rinishida bo'lsin, tur: str text int float bool ref: {raw}") }
+    var f = Field(name: name, kind: kind, table: "", null: false, unique: false, index: false)
+    for p in parts.slice(2, parts.len) {
+        match p {
+            "null" => f.null = true
+            "unique" => f.unique = true
+            "index" => f.index = true
+            _ => {
+                if kind != "ref" or f.table != "" or not _word(p) { return err("noma'lum belgi `{p}`: {raw}") }
+                f.table = p
+            }
+        }
+    }
+    if kind == "ref" {
+        if not name.ends_with("_id") { return err("bog'lanish nomi `_id` bilan tugasin: {raw}") }
+        if f.table == "" { f.table = _plural(name.slice(0, name.len - 3)) }
+    }
+    if kind == "text" and (f.unique or f.index) { return err("uzun matnga indeks qo'yib bo'lmaydi: {raw}") }
+    return ok(f)
+}
+
+fn Field._type(self) -> str {
+    let t = match self.kind {
+        "text" => "str"
+        "ref" => "int"
+        _ => self.kind
+    }
+    return if self.null { "Option[{t}]" } else { t }
+}
+
+fn _model(rest: List[str]) -> Result[void] {
+    var api = false
+    var fields: List[Field] = []
+    var raw = ""
+    for a in rest {
+        if a == "--api" { api = true } else if a.starts_with("-") { return err("noma'lum tanlov: {a}") } else if raw == "" { raw = a } else {
+            let f = _field(a)?
+            for other in fields {
+                if other.name == f.name { return err("maydon takrorlangan: {f.name}") }
+            }
+            fields.push(f)
+        }
+    }
+    if raw == "" or fields.len == 0 { return err("ishlatilishi: astra make:model Post title:str body:text [--api]") }
+    let name = _module(raw)?
+    let many = _plural(name)
+    if api { _module(many)? }
+    let type = _camel(name)
+    var rows = ""
+    var rules: List[str] = []
+    for f in fields {
+        rows += "    {f.name}: {f._type()}\n"
+        if f.kind == "text" { rules.push("migrate.long(\"{f.name}\")") }
+        if f.kind == "ref" { rules.push("migrate.{if f.null { "nullify" } else { "cascade" }}(\"{f.name}\", \"{f.table}\")") }
+        if f.unique { rules.push("migrate.unique(\"{f.name}\")") } else if f.index { rules.push("migrate.index(\"{f.name}\")") }
+    }
+    let uses = if rules.len > 0 { "import astra/migrate\n" } else { "" }
+    _save("models/{name}.rv", [
+        "import astra/app",
+        "{uses}import astra/orm",
+        "import sql",
+        "",
+        "struct {type} \{",
+        "    id: int",
+        "{rows}    created_at: int",
+        "    updated_at: int",
+        "\}",
+        "",
+        "fn table(db: sql.Db) -> orm.Table[{type}] \{ return orm.table(db, \"{many}\") \}",
+        "",
+        "fn add(a: app.App) -> Result[app.App] \{",
+        "    var x = a",
+        "    x.model(table(a.db), [{rules.join(", ")}])",
+        "    return ok(x)",
+        "\}",
+        ""
+    ].join("\n"))?
+    _connect("models", name)?
+    if api {
+        _save("handlers/{many}.rv", _api(name, many, type, fields))?
+        _connect("handlers", many)?
+    }
+    print("\nKeyin: astra make:migration, astra migrate")
+    return ok()
+}
+
+fn _api(name: str, many: str, type: str, fields: List[Field]) -> str {
+    var own = false
+    var rows = ""
+    var checks: List[str] = []
+    for f in fields {
+        // Egasi so'rovdan emas, kirgan odamdan olinadi.
+        if f.name == "user_id" and f.kind == "ref" and f.table == "users" {
+            own = true
+            continue
+        }
+        rows += "    {f.name}: {f._type()}\n"
+        if f.null { continue }
+        if f.kind == "str" { checks.push("check.length(\"{f.name}\", f.{f.name}, 1, 255)") }
+        if f.kind == "text" { checks.push("check.required(\"{f.name}\", f.{f.name})") }
+    }
+    let t = "{name}.{type}"
+    let input = if rows == "" { "struct Input \{\}" } else { "struct Input \{\n{rows}\}" }
+    let uses = if checks.len > 0 { "import astra/check\n" } else { "" }
+    let good = if checks.len > 0 { "    check.all([{checks.join(", ")}])?\n" } else { "" }
+    let data = if own { "orm.with(f, \{\"user_id\": c.user()?\})" } else { "f" }
+    let about = if own { "// O'zgartirish va o'chirish faqat egasiga." } else { "// Kirgan har kim o'zgartira oladi: cheklash uchun `_change` ga `g.need(\"rol\")` qo'shing." }
+    // Birovniki ham, yo'g'i ham 404.
+    let mine = if own { "fn _mine(c: app.Ctx) -> Result[{t}] \{ return web.found({name}.table(c.db).eq(\"id\", c.req.int(\"id\")?).eq(\"user_id\", c.user()?).first()?) \}\n\n" } else { "" }
+    let id = if own { "_mine(c)?.id" } else { "c.req.int(\"id\")?" }
+    let net = if own { "import web\n" } else { "" }
+    return [
+        "// JSON API: /api/{many}. O'qish hammaga ochiq, yozish uchun kirish kerak.",
+        "{about}",
+        "import astra/app",
+        "{uses}import astra/orm",
+        "import models/{name}",
+        "{net}",
+        "struct Query \{ page: Option[int] \}",
+        "",
+        "{input}",
+        "",
+        "fn index(c: app.Ctx, q: Query) -> Result[orm.Page[{t}]] \{ return {name}.table(c.db).order(\"-id\").page(q.page.or_else(1), 20) \}",
+        "",
+        "fn show(c: app.Ctx) -> Result[{t}] \{ return {name}.table(c.db).find(c.req.int(\"id\")?) \}",
+        "",
+        "fn create(c: app.Ctx, f: Input) -> Result[{t}] \{",
+        "{good}    return {name}.table(c.db).create({data})",
+        "\}",
+        "",
+        "{mine}fn update(c: app.Ctx, f: Input) -> Result[{t}] \{",
+        "{good}    return {name}.table(c.db).update({id}, f)",
+        "\}",
+        "",
+        "fn delete(c: app.Ctx) -> Result[void] \{ return {name}.table(c.db).delete({id}) \}",
+        "",
+        "fn _read(g: app.App) -> Result[app.App] \{",
+        "    var x = g",
+        "    x.get_with(\"/\", index)",
+        "    x.get(\"/:id\", show)",
+        "    return ok(x)",
+        "\}",
+        "",
+        "fn _change(g: app.App) -> Result[app.App] \{",
+        "    var x = g",
+        "    x.need_user()",
+        "    x.post(\"/\", create)",
+        "    x.doc(\"Yangi yozuv\", 201)",
+        "    x.put(\"/:id\", update)",
+        "    x.delete(\"/:id\", delete)",
+        "    return ok(x)",
+        "\}",
+        "",
+        "fn add(a: app.App) -> Result[app.App] \{",
+        "    var x = a",
+        "    x.group(\"/api/{many}\", _read)?",
+        "    x.group(\"/api/{many}\", _change)?",
+        "    return ok(x)",
+        "\}",
+        ""
+    ].join("\n")
+}
+
+fn _handler(rest: List[str]) -> Result[void] {
+    if rest.len != 1 { return err("ishlatilishi: astra make:handler NOM") }
+    let name = _module(rest[0])?
+    _save("handlers/{name}.rv", [
+        "import astra/app",
+        "import web",
+        "",
+        "fn index(c: app.Ctx) -> Result[web.Reply] \{ return c.page(\"{name}.html\", \{\}) \}",
+        "",
+        "fn add(a: app.App) -> Result[app.App] \{",
+        "    var x = a",
+        "    x.page(\"/{name.replace("_", "-")}\", index)",
+        "    return ok(x)",
+        "\}",
+        ""
+    ].join("\n"))?
+    if not fs.exists("templates/{name}.html") { _save("templates/{name}.html", "\{% extends \"base.html\" %\}\n\{% block main %\}\n<h1>{_camel(name)}</h1>\n\{% end %\}\n")? }
+    return _connect("handlers", name)
+}
+
+fn _job(rest: List[str]) -> Result[void] {
+    if rest.len != 1 { return err("ishlatilishi: astra make:job NOM") }
+    let name = _module(rest[0])?
+    _save("jobs/{name}.rv", [
+        "import astra/app",
+        "import astra/queue",
+        "import sql",
+        "",
+        "struct Data \{ id: int \}",
+        "",
+        "// Navbatga qo'yadi, `astra work` bajaradi: `{name}.push(c.db, {name}.Data(id: 1))?`.",
+        "fn push(db: sql.Db, data: Data) -> Result[int] \{ return queue.push(db, \"{name}\", data) \}",
+        "",
+        "// Xato qaytarsa, keyinroq qayta uriniladi: ish ikki marta bajarilsa ham zarar qilmasin.",
+        "fn run(j: queue.Job, data: Data) -> Result[void] \{",
+        "    print(\"{name}: \{data.id\}\")",
+        "    return ok()",
+        "\}",
+        "",
+        "fn add(a: app.App) -> Result[app.App] \{",
+        "    var x = a",
+        "    x.job(\"{name}\", run)",
+        "    return ok(x)",
+        "\}",
+        ""
+    ].join("\n"))?
+    return _connect("jobs", name)
+}
+
+// ---- Buyruqlar ----
+
+fn main() -> Result[void] {
+    let name = args().get(0).or_else("help")
+    let rest = args().slice(min(1, args().len), args().len)
+    match name {
+        "help" => return _help()
+        "--help" => return _help()
+        "--version" => {
+            print("astra {fs.read("{_home()?}/astra/VERSION")?.trim()}")
+            return ok()
+        }
+        "new" => return _new(rest)
+        _ => {}
+    }
+    _project()?
+    match name {
+        "make:model" => return _model(rest)
+        "make:handler" => return _handler(rest)
+        "make:job" => return _job(rest)
+        "update" => return _update()
+        "test" => return os.exec(_raven(), ["--debug", "tests/main.rv"] + rest)
+        "serve" => return os.exec(_raven(), ["run", "--watch", "main.rv", "serve"] + rest)
+        "build" => return os.exec(_raven(), ["build", "main.rv"] + rest)
+        // Qolgani loyihaning o'z buyrug'i.
+        _ => return os.exec(_raven(), ["--debug", "main.rv", name] + rest)
+    }
+}

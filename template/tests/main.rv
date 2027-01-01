@@ -1,0 +1,60 @@
+// `astra test`. Har test o'z tranzaksiyasida ishlaydi, yozganlari bazada qolmaydi.
+import astra/test
+import models/user
+import site
+
+fn main() -> Result[void] {
+    return test.run(site.build, [
+        test.case("bosh sahifa", home),
+        test.case("ro'yxatdan o'tish va chiqish", register),
+        test.case("noto'g'ri forma", mistakes),
+        test.case("parolni tiklash", reset)
+    ])
+}
+
+let PASSWORD = "sinov-paroli"
+
+fn join(t: test.Client) -> Result[test.Client] {
+    let res = t.form("/register", {"name": "Ali", "email": "Ali@sayt.uz", "password": PASSWORD})?
+    test.status(res, 303)?
+    return ok(t.keep(res))
+}
+
+fn home(t: test.Client) -> Result[void] {
+    let res = t.page("/")?
+    test.status(res, 200)?
+    return test.has(res, "Astra ishlayapti")
+}
+
+fn register(t: test.Client) -> Result[void] {
+    let ali = join(t)?
+    test.has(ali.page("/")?, "Salom, Ali!")?
+    let out = ali.keep(ali.form("/logout", {})?)
+    test.has(out.page("/")?, "Kirish")?
+    test.status(t.form("/login", {"email": "ali@sayt.uz", "password": "boshqa"})?, 422)?
+    let back = t.form("/login?next=/docs", {"email": "ali@sayt.uz", "password": PASSWORD})?
+    test.status(back, 303)?
+    return test.equal(back.headers["location"], "/docs")
+}
+
+fn mistakes(t: test.Client) -> Result[void] {
+    let res = t.form("/register", {"name": "<b>", "email": "ali", "password": "123"})?
+    test.status(res, 422)?
+    test.has(res, "&lt;b&gt;")?
+    join(t)?
+    test.has(t.form("/register", {"name": "Vali", "email": "ali@sayt.uz", "password": PASSWORD})?, "allaqachon")?
+    return test.equal(user.table(t.db).count()?, 1)
+}
+
+fn reset(t: test.Client) -> Result[void] {
+    join(t)?
+    test.status(t.form("/forgot", {"email": "yoq@sayt.uz"})?, 200)?
+    test.status(t.form("/forgot", {"email": "ali@sayt.uz"})?, 200)?
+    let all = t.mails()?
+    test.equal(all.len, 1)?
+    let key = all[0].html.split("token=")[1].split("\"")[0]
+    test.status(t.page("/reset?token={key}")?, 200)?
+    test.status(t.form("/reset", {"token": key, "password": "yangi-parol"})?, 303)?
+    test.status(t.form("/reset", {"token": key, "password": "yana-parol"})?, 400)?
+    return test.status(t.form("/login", {"email": "ali@sayt.uz", "password": "yangi-parol"})?, 303)
+}

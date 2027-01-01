@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Ro'yxatdan o'tish{% end %}
+{% block main %}
+<h1>Ro'yxatdan o'tish</h1>
+<form class="card" method="post">
+<label>Ism <input name="name" value="{% if old.name %}{{ old.name }}{% end %}" autocomplete="name" required>
+{% if errors.name %}<small>{{ errors.name }}</small>{% end %}</label>
+<label>Email <input name="email" type="email" value="{% if old.email %}{{ old.email }}{% end %}" autocomplete="email" required>
+{% if errors.email %}<small>{{ errors.email }}</small>{% end %}</label>
+<label>Parol <input name="password" type="password" autocomplete="new-password" minlength="8" required>
+{% if errors.password %}<small>{{ errors.password }}</small>{% end %}</label>
+<button>Ro'yxatdan o'tish</button>
+</form>
+{% end %}

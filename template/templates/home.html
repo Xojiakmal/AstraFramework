@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>{% if me %}Salom, {{ me.name }}!{% else %}Astra ishlayapti{% end %}</h1>
+<p>Bu sahifa <code>templates/home.html</code> da, yo'li esa <code>handlers/home.rv</code> da. Faylni o'zgartirib saqlang: server o'zi yangilanadi.</p>
+<ul>
+<li>Yangi jadval: <code>astra make:model Post title:str body:text</code></li>
+<li>Hamma yo'llar: <code>astra routes</code></li>
+<li>Testlar: <code>astra test</code></li>
+<li><a href="/docs">API hujjati</a></li>
+</ul>
+{% end %}

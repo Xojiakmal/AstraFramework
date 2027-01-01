@@ -2,6 +2,7 @@
 // Parol foydalanuvchi jadvalida emas, alohida turadi: struct JSON'ga yozilganda sizib chiqmaydi.
 import astra/orm
 import crypto
+import json
 import sql
 import web
 
@@ -110,6 +111,19 @@ fn set_password(db: sql.Db, user: int, password: str) -> Result[void] {
         d.exec("insert into astra_passwords(user_id, hash) values(?, ?)", [user, h])?
         d.exec("delete from astra_tickets where user_id = ? and purpose = 'reset'", [user])?
         return logout_all(d, user)
+    }, hash)
+}
+
+// Yangi foydalanuvchi va paroli birga yoziladi: `auth.register(users(c.db), {"email": f.email}, f.password)?`.
+fn register[T: Json](users: orm.Table[T], data: json.Json, password: str) -> Result[T] {
+    if password == "" { return err("parol bo'sh bo'lmasin") }
+    // Tranzaksiyadan oldin: hisoblash sekin, baza shu payt band turmasin.
+    let hash = crypto.hash_password(password)
+    return users.db.tx(fn(d: sql.Db, h: str) -> Result[T] {
+        let made = users.create(data)?
+        let row: json.Json = made
+        d.exec("insert into astra_passwords(user_id, hash) values(?, ?)", [row.get("id"), h])?
+        return ok(made)
     }, hash)
 }
 

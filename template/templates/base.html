@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Astra{% end %}</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+<a class="brand" href="/">Astra</a>
+<nav>
+{% block nav %}{% end %}
+{% if me %}
+<span>{{ me.name }}</span>
+<form method="post" action="/logout"><button class="link">Chiqish</button></form>
+{% else %}
+<a href="/login">Kirish</a>
+<a href="/register">Ro'yxatdan o'tish</a>
+{% end %}
+</nav>
+</header>
+<main>{% block main %}{% end %}</main>
+</body>
+</html>

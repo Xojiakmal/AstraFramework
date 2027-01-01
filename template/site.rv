@@ -1,0 +1,31 @@
+// Saytning hamma qismi shu yerda yig'iladi. `astra make:...` yangi qismni o'zi qo'shadi.
+import astra/app
+import handlers/account
+import handlers/home
+import models/user
+import web
+
+fn build(start: app.App) -> Result[app.App] {
+    var a = start
+    a.login = "/login"
+    a.error_view = "error.html"
+    a.static("/static", "static")
+    a.use(me)
+    a.docs("/docs")
+    a = user.add(a)?
+    a = home.add(a)?
+    a = account.add(a)?
+    return ok(a)
+}
+
+// Kirgan odam hamma shablonda `me` nomi bilan ko'rinadi.
+fn me(c: app.Ctx, next: fn(app.Ctx) -> Result[web.Reply]) -> Result[web.Reply] {
+    var x = c
+    match c.user() {
+        ok(id) => x.vars["me"] = user.table(c.db).find(id)?
+        err(e) => {
+            if e.code != 401 { return err(e) }
+        }
+    }
+    return next(x)
+}

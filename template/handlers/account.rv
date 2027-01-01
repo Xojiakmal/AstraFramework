@@ -1,0 +1,97 @@
+// Ro'yxatdan o'tish, kirish, chiqish va parolni tiklash.
+import astra/app
+import astra/auth
+import astra/check
+import astra/mail
+import models/user
+import sql
+import web
+
+struct Register { name: str, email: str, password: str }
+
+struct Login { email: str, password: str }
+
+struct Forgot { email: str }
+
+struct Reset { token: str, password: str }
+
+struct Empty {}
+
+fn _password(text: str) -> check.Check { return check.length("password", text, 8, 200) }
+
+// Kiritadi va `?next=` dagi yoki bosh sahifaga o'tkazadi.
+fn _enter(c: app.Ctx, id: int) -> Result[web.Reply] {
+    var rep = web.redirect(c.next("/"))?
+    c.login(id, &rep)?
+    return ok(rep)
+}
+
+fn register(c: app.Ctx, f: Register) -> Result[web.Reply] {
+    let email = f.email.trim().lower()
+    c.allow("register", 20, 3600)?
+    let wrong = check.errors([
+        check.length("name", f.name.trim(), 2, 100),
+        check.email("email", email),
+        _password(f.password)
+    ])
+    if wrong.len > 0 { return c.form("account/register.html", f, wrong) }
+    match auth.register(user.table(c.db), {"name": f.name.trim(), "email": email}, f.password) {
+        ok(u) => return _enter(c, u.id)
+        err(e) => {
+            if e.code != sql.DUPLICATE { return err(e) }
+            return c.form("account/register.html", f, {"email": "Bu email allaqachon ro'yxatdan o'tgan"})
+        }
+    }
+}
+
+fn login(c: app.Ctx, f: Login) -> Result[web.Reply] {
+    match c.attempt("users", "email", f.email.trim().lower(), f.password) {
+        ok(id) => return _enter(c, id)
+        err(e) => {
+            if e.code != 401 and e.code != 429 { return err(e) }
+            return c.form("account/login.html", f, {"form": e.message})
+        }
+    }
+}
+
+fn logout(c: app.Ctx, f: Empty) -> Result[web.Reply] {
+    var rep = web.redirect("/")?
+    c.logout(&rep)?
+    return ok(rep)
+}
+
+// Email bazada bor-yo'qligi javobdan bilinmaydi.
+fn forgot(c: app.Ctx, f: Forgot) -> Result[web.Reply] {
+    c.allow("forgot", 5, 3600)?
+    let email = f.email.trim().lower()
+    match user.table(c.db).eq("email", email).first()? {
+        some(u) => {
+            let key = auth.ticket(c.db, u.id, "reset", 3600)?
+            var m = mail.letter(u.email, "Parolni tiklash")
+            m.html = web.render("mail/reset.html", {"name": u.name, "link": "{c.env("APP_URL")?}/reset?token={key}"})?
+            c.mail(m)?
+        }
+        none => {}
+    }
+    return c.page("account/forgot.html", {"sent": true, "email": email})
+}
+
+fn reset(c: app.Ctx, f: Reset) -> Result[web.Reply] {
+    let wrong = check.errors([_password(f.password)])
+    if wrong.len > 0 { return c.form("account/reset.html", f, wrong) }
+    return _enter(c, auth.reset(c.db, f.token, f.password)?)
+}
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.page("/register", fn(c: app.Ctx) -> Result[web.Reply] { return c.form("account/register.html", {}, {}) })
+    x.form("/register", register)
+    x.page("/login", fn(c: app.Ctx) -> Result[web.Reply] { return c.form("account/login.html", {}, {}) })
+    x.form("/login", login)
+    x.form("/logout", logout)
+    x.page("/forgot", fn(c: app.Ctx) -> Result[web.Reply] { return c.page("account/forgot.html", {}) })
+    x.form("/forgot", forgot)
+    x.page("/reset", fn(c: app.Ctx) -> Result[web.Reply] { return c.form("account/reset.html", {"token": c.req.arg("token")?}, {}) })
+    x.form("/reset", reset)
+    return ok(x)
+}

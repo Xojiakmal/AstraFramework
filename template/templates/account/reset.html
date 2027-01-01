@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Yangi parol{% end %}
+{% block main %}
+<h1>Yangi parol</h1>
+<form class="card" method="post" action="/reset">
+<input type="hidden" name="token" value="{{ old.token }}">
+<label>Parol <input name="password" type="password" autocomplete="new-password" minlength="8" required>
+{% if errors.password %}<small>{{ errors.password }}</small>{% end %}</label>
+<button>Saqlash</button>
+</form>
+{% end %}
