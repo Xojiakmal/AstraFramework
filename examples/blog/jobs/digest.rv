@@ -1,0 +1,30 @@
+// Dushanba ertalab: haftaning yangi maqolalari hamma foydalanuvchiga.
+import astra/app
+import astra/mail
+import astra/orm
+import astra/queue
+import models/post
+import models/user
+import sql
+import web
+
+// Xatlar navbatga bitta tranzaksiyada qo'yiladi: o'rtada xato bo'lsa, qayta urinishda hech kim ikki marta olmaydi.
+fn run(j: queue.Job) -> Result[void] {
+    let new = post.table(j.db).where("created_at > ?", [orm.now() - 7 * 86400]).order("-id").limit(20).all()?
+    if new.len == 0 { return ok() }
+    let url = j.env.get("APP_URL")?
+    return j.db.tx(fn(d: sql.Db, posts: List[post.Post]) -> Result[void] {
+        for u in user.table(d).order("id").all()? {
+            var m = mail.letter(u.email, "Hafta maqolalari")
+            m.html = web.render("mail/digest.html", {"name": u.name, "posts": posts, "url": url})?
+            mail.send(d, m)?
+        }
+        return ok()
+    }, new)
+}
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.schedule("digest", "0 9 * * 1", run)
+    return ok(x)
+}

@@ -1,0 +1,112 @@
+// Maqolalar sayti: ro'yxat, o'qish, yozish, izohlar.
+import astra/app
+import astra/check
+import astra/date
+import astra/orm
+import jobs/new_comment
+import json
+import models/comment
+import models/post
+import models/user
+import sql
+import web
+
+struct PostForm { title: str, body: str }
+
+struct CommentForm { body: str }
+
+struct Empty {}
+
+// Bosh sahifa: qidiruv va sahifalash. Mualliflar hamma maqola uchun bitta so'rovda olinadi.
+fn index(c: app.Ctx) -> Result[web.Reply] {
+    let q = c.req.query.get_or("q", "").trim()
+    let number = c.req.query.get_or("page", "1").to_int().or_else(1)
+    var found = post.table(c.db).order("-id")
+    if q != "" { found = found.search(["title", "body"], q) }
+    let page = found.page(max(1, number), 10)?
+    let authors = user.table(c.db).load(page.items, fn(p: post.Post) -> int { return p.user_id })?
+    var rows: List[json.Json] = []
+    for p in page.items { rows.push(orm.with(p, {"author": authors[p.user_id].name, "date": _date(c, p.created_at)})) }
+    // So'nggi faol suhbatlar har so'rovda emas, daqiqada bir marta hisoblanadi.
+    let hot: List[Hot] = c.cache.remember("hot", 60, fn() -> Result[List[Hot]] { return c.db.select("select p.id, p.title, count(*) as n from posts p join comments c on c.post_id = p.id group by p.id, p.title order by n desc, p.id desc limit 5", []) })?
+    return c.page("posts/index.html", {"posts": rows, "q": q, "page": page.page, "pages": page.pages, "before": page.page - 1, "after": page.page + 1, "hot": hot})
+}
+
+struct Hot { id: int, title: str, n: int }
+
+fn _date(c: app.Ctx, at: int) -> str { return date.format(at, c.env("ZONE").or_else("0").to_int().or_else(0), "%e-%B, %Y") }
+
+fn show(c: app.Ctx) -> Result[web.Reply] { return _show(c, {}) }
+
+fn _show(c: app.Ctx, errors: Map[str, str]) -> Result[web.Reply] {
+    let p = post.table(c.db).find(c.req.int("id")?)?
+    let all = comment.table(c.db).eq("post_id", p.id).order("id").all()?
+    let authors = user.table(c.db).load(all, fn(x: comment.Comment) -> int { return x.user_id })?
+    var rows: List[json.Json] = []
+    for x in all { rows.push(orm.with(x, {"author": authors[x.user_id].name, "date": _date(c, x.created_at)})) }
+    var rep = c.page("posts/show.html", {
+        "post": p,
+        "author": user.table(c.db).find(p.user_id)?.name,
+        "date": _date(c, p.created_at),
+        "comments": rows,
+        "errors": errors
+    })?
+    if errors.len > 0 { rep.status = 422 }
+    return ok(rep)
+}
+
+fn create(c: app.Ctx, f: PostForm) -> Result[web.Reply] {
+    let wrong = check.errors(post.rules(f.title, f.body))
+    if wrong.len > 0 { return c.form("posts/form.html", f, wrong) }
+    let p = post.table(c.db).create(orm.with(f, {"user_id": c.user()?}))?
+    return web.redirect("/posts/{p.id}")
+}
+
+fn edit(c: app.Ctx) -> Result[web.Reply] { return c.form("posts/form.html", post.mine(c)?, {}) }
+
+fn update(c: app.Ctx, f: PostForm) -> Result[web.Reply] {
+    let p = post.mine(c)?
+    let wrong = check.errors(post.rules(f.title, f.body))
+    if wrong.len > 0 { return c.form("posts/form.html", f, wrong) }
+    post.table(c.db).update(p.id, f)?
+    return web.redirect("/posts/{p.id}")
+}
+
+fn delete(c: app.Ctx, f: Empty) -> Result[web.Reply] {
+    post.table(c.db).delete(post.mine(c)?.id)?
+    return web.redirect("/")
+}
+
+// Izoh va muallifga xat yuborish ishi bitta tranzaksiyada: biri bo'lib, ikkinchisi qolib ketmaydi.
+fn reply(c: app.Ctx, f: CommentForm) -> Result[web.Reply] {
+    let wrong = check.errors([check.length("body", f.body.trim(), 1, 2000)])
+    if wrong.len > 0 { return _show(c, wrong) }
+    let id = post.table(c.db).find(c.req.int("id")?)?.id
+    let me = c.user()?
+    c.db.tx(fn(d: sql.Db, text: str) -> Result[void] {
+        let x = comment.table(d).create({"body": text, "post_id": id, "user_id": me})?
+        new_comment.push(d, new_comment.Data(id: x.id))?
+        return ok()
+    }, f.body.trim())?
+    return web.redirect("/posts/{id}")
+}
+
+fn _write(g: app.App) -> Result[app.App] {
+    var x = g
+    x.need_user()
+    x.page("/new", fn(c: app.Ctx) -> Result[web.Reply] { return c.form("posts/form.html", {}, {}) })
+    x.form("/new", create)
+    x.page("/:id/edit", edit)
+    x.form("/:id/edit", update)
+    x.form("/:id/delete", delete)
+    x.form("/:id/comments", reply)
+    return ok(x)
+}
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.page("/", index)
+    x.page("/posts/:id", show)
+    x.group("/posts", _write)?
+    return ok(x)
+}

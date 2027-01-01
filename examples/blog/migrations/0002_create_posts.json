@@ -1,0 +1,54 @@
+{
+  "ops": [
+    {
+      "op": "create",
+      "table": "posts",
+      "schema": {
+        "name": "posts",
+        "columns": [
+          {"name":"id","type":"int","null":false,"size":0,"zero":"0"},
+          {"name":"title","type":"str","null":false,"size":0,"zero":""},
+          {"name":"body","type":"text","null":false,"size":0,"zero":""},
+          {"name":"user_id","type":"int","null":false,"size":0,"zero":"0"},
+          {"name":"created_at","type":"int","null":false,"size":0,"zero":"0"},
+          {"name":"updated_at","type":"int","null":false,"size":0,"zero":"0"}
+        ],
+        "key": ["id"],
+        "indexes": [],
+        "refs": [{"name":"posts_user_id_ref","column":"user_id","table":"users","gone":"cascade"}]
+      }
+    },
+    {"op":"index","table":"posts","index":{"name":"posts_user_id_index","columns":["user_id"],"unique":false}},
+    {
+      "op": "create",
+      "table": "comments",
+      "schema": {
+        "name": "comments",
+        "columns": [
+          {"name":"id","type":"int","null":false,"size":0,"zero":"0"},
+          {"name":"body","type":"text","null":false,"size":0,"zero":""},
+          {"name":"post_id","type":"int","null":false,"size":0,"zero":"0"},
+          {"name":"user_id","type":"int","null":false,"size":0,"zero":"0"},
+          {"name":"created_at","type":"int","null":false,"size":0,"zero":"0"},
+          {"name":"updated_at","type":"int","null":false,"size":0,"zero":"0"}
+        ],
+        "key": ["id"],
+        "indexes": [],
+        "refs": [
+          {"name":"comments_post_id_ref","column":"post_id","table":"posts","gone":"cascade"},
+          {"name":"comments_user_id_ref","column":"user_id","table":"users","gone":"cascade"}
+        ]
+      }
+    },
+    {
+      "op": "index",
+      "table": "comments",
+      "index": {"name":"comments_post_id_index","columns":["post_id"],"unique":false}
+    },
+    {
+      "op": "index",
+      "table": "comments",
+      "index": {"name":"comments_user_id_index","columns":["user_id"],"unique":false}
+    }
+  ]
+}

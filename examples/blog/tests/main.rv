@@ -1,0 +1,158 @@
+// `astra test`. Har test o'z tranzaksiyasida ishlaydi, yozganlari bazada qolmaydi.
+import astra/orm
+import astra/queue
+import astra/test
+import json
+import models/comment
+import models/post
+import models/user
+import site
+
+fn main() -> Result[void] {
+    return test.run(site.build, [
+        test.case("ro'yxatdan o'tish va chiqish", register),
+        test.case("parolni tiklash", reset),
+        test.case("maqola yozish", write),
+        test.case("birovning maqolasi", foreign),
+        test.case("ro'yxat va qidiruv", lists),
+        test.case("izoh va xat", comments),
+        test.case("haftalik xat", weekly),
+        test.case("API", api)
+    ])
+}
+
+let PASSWORD = "sinov-paroli"
+
+fn join(t: test.Client) -> Result[test.Client] {
+    let res = t.form("/register", {"name": "Ali", "email": "Ali@sayt.uz", "password": PASSWORD})?
+    test.status(res, 303)?
+    return ok(t.keep(res))
+}
+
+fn register(t: test.Client) -> Result[void] {
+    let ali = join(t)?
+    test.has(ali.page("/")?, "<span>Ali</span>")?
+    let out = ali.keep(ali.form("/logout", {})?)
+    test.has(out.page("/")?, "Kirish")?
+    test.status(t.form("/login", {"email": "ali@sayt.uz", "password": "boshqa"})?, 422)?
+    let back = t.form("/login?next=/docs", {"email": "ali@sayt.uz", "password": PASSWORD})?
+    test.status(back, 303)?
+    return test.equal(back.headers["location"], "/docs")
+}
+
+fn reset(t: test.Client) -> Result[void] {
+    join(t)?
+    test.status(t.form("/forgot", {"email": "yoq@sayt.uz"})?, 200)?
+    test.status(t.form("/forgot", {"email": "ali@sayt.uz"})?, 200)?
+    let all = t.mails()?
+    test.equal(all.len, 1)?
+    let key = all[0].html.split("token=")[1].split("\"")[0]
+    test.status(t.page("/reset?token={key}")?, 200)?
+    test.status(t.form("/reset", {"token": key, "password": "yangi-parol"})?, 303)?
+    test.status(t.form("/reset", {"token": key, "password": "yana-parol"})?, 400)?
+    return test.status(t.form("/login", {"email": "ali@sayt.uz", "password": "yangi-parol"})?, 303)
+}
+
+fn person(t: test.Client, name: str) -> Result[user.User] { return user.table(t.db).create({"name": name, "email": "{name}@sayt.uz"}) }
+
+fn article(t: test.Client, owner: int, title: str) -> Result[post.Post] { return post.table(t.db).create({"title": title, "body": "Matn", "user_id": owner}) }
+
+fn write(t: test.Client) -> Result[void] {
+    test.equal(t.page("/posts/new")?.headers["location"], "/login?next=/posts/new")?
+    let ali = t.as_user(person(t, "ali")?.id)?
+    test.status(ali.page("/posts/new")?, 200)?
+    let wrong = ali.form("/posts/new", {"title": "a", "body": ""})?
+    test.status(wrong, 422)?
+    test.has(wrong, "Kamida 3 ta")?
+    let made = ali.form("/posts/new", {"title": "<script>alert(1)</script>", "body": "Salom"})?
+    test.status(made, 303)?
+    let at = made.headers["location"]
+    let seen = t.page(at)?
+    test.has(seen, "&lt;script&gt;alert(1)")?
+    test.that(not seen.body.contains("{at}/edit"), "begonaga tahrirlash ko'rindi")?
+    test.has(ali.page(at)?, "{at}/edit")?
+    test.status(ali.form("{at}/edit", {"title": "Yangi nom", "body": "Salom"})?, 303)?
+    test.has(t.page(at)?, "<h1>Yangi nom</h1>")?
+    test.status(ali.form("{at}/delete", {})?, 303)?
+    return test.status(t.page(at)?, 404)
+}
+
+fn foreign(t: test.Client) -> Result[void] {
+    let p = article(t, person(t, "ali")?.id, "Birinchi")?
+    let vali = t.as_user(person(t, "vali")?.id)?
+    test.status(vali.page("/posts/{p.id}/edit")?, 404)?
+    test.status(vali.form("/posts/{p.id}/edit", {"title": "Buzildi", "body": "x"})?, 404)?
+    test.status(vali.form("/posts/{p.id}/delete", {})?, 404)?
+    test.status(vali.put("/api/posts/{p.id}", {"title": "Buzildi", "body": "x"})?, 404)?
+    test.status(vali.delete("/api/posts/{p.id}")?, 404)?
+    return test.equal(post.table(t.db).find(p.id)?.title, "Birinchi")
+}
+
+fn lists(t: test.Client) -> Result[void] {
+    let ali = person(t, "ali")?
+    var rows: List[json.Json] = []
+    for i in 1..13 { rows.push({"title": "Maqola {i}.", "body": "Matn", "user_id": ali.id}) }
+    post.table(t.db).create_all(rows)?
+    let first = t.page("/")?
+    test.has(first, "Maqola 12.")?
+    test.that(not first.body.contains("Maqola 2."), "sahifa 10 tadan oshdi")?
+    test.has(t.page("/?page=2")?, "Maqola 2.")?
+    let found = t.page("/?q=maqola+7.")?
+    test.has(found, "Maqola 7.")?
+    test.that(not found.body.contains("Maqola 8."), "qidiruv ortiqcha topdi")?
+    return test.has(t.page("/?q=yoq-narsa")?, "Hech narsa topilmadi")
+}
+
+fn comments(t: test.Client) -> Result[void] {
+    let ali = person(t, "ali")?
+    let p = article(t, ali.id, "Birinchi")?
+    let vali = t.as_user(person(t, "vali")?.id)?
+    test.status(t.form("/posts/{p.id}/comments", {"body": "salom"})?, 401)?
+    test.status(vali.form("/posts/{p.id}/comments", {"body": " "})?, 422)?
+    test.status(vali.form("/posts/{p.id}/comments", {"body": "Zo'r <b>"})?, 303)?
+    test.status(t.as_user(ali.id)?.form("/posts/{p.id}/comments", {"body": "Rahmat"})?, 303)?
+    test.has(t.page("/posts/{p.id}")?, "Zo&#39;r &lt;b&gt;")?
+    test.equal(t.work("default")?, 2)?
+    // O'z izohi haqida xat bormaydi.
+    let all = t.mails()?
+    test.equal(all.len, 1)?
+    test.equal(all[0].to, ["ali@sayt.uz"])?
+    test.that(all[0].html.contains("&lt;b&gt;") and all[0].html.contains("/posts/{p.id}"), all[0].html)?
+    post.table(t.db).delete(p.id)?
+    return test.equal(comment.table(t.db).count()?, 0)
+}
+
+fn weekly(t: test.Client) -> Result[void] {
+    let ali = person(t, "ali")?
+    person(t, "vali")?
+    article(t, ali.id, "Yangi maqola")?
+    let old = article(t, ali.id, "Eski maqola")?
+    post.table(t.db).eq("id", old.id).set({"created_at": orm.now() - 8 * 86400})?
+    queue.push(t.db, "digest", {})?
+    t.work("default")?
+    let all = t.mails()?
+    test.equal(all.len, 2)?
+    return test.that(all[1].html.contains("Yangi maqola") and not all[1].html.contains("Eski maqola"), all[1].html)
+}
+
+struct Key { token: str }
+
+fn api(t: test.Client) -> Result[void] {
+    join(t)?
+    let login = {"email": "ali@sayt.uz", "password": PASSWORD, "name": "telefon"}
+    test.status(t.post("/api/posts", {"title": "Birinchi", "body": "Matn"})?, 401)?
+    test.status(t.post("/api/token", {"email": "ali@sayt.uz", "password": "xato", "name": "x"})?, 401)?
+    let key: Key = json.decode(t.post("/api/token", login)?.body)?
+    var phone = t
+    phone.headers["Authorization"] = "Bearer {key.token}"
+    let res = phone.post("/api/posts", {"title": "Birinchi", "body": "Matn"})?
+    test.status(res, 201)?
+    let p: post.Post = json.decode(res.body)?
+    test.status(phone.post("/api/posts", {"title": "", "body": ""})?, 422)?
+    test.has(phone.put("/api/posts/{p.id}", {"title": "Ikkinchi", "body": "Matn"})?, "Ikkinchi")?
+    test.has(t.get("/api/posts?user={p.user_id}")?, "\"total\":1")?
+    test.has(t.get("/api/posts?user=0")?, "\"total\":0")?
+    test.status(phone.delete("/api/posts/{p.id}")?, 204)?
+    test.status(t.get("/api/posts/{p.id}")?, 404)?
+    return test.has(t.get("/docs/openapi.json")?, "/api/posts/")
+}

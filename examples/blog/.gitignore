@@ -1,0 +1,7 @@
+/build/
+/main
+/tests/main
+.env
+*.db
+*.db-shm
+*.db-wal

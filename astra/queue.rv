@@ -88,6 +88,8 @@ struct Boss {
     // Navbat bo'shaganda tugaydi.
     once: bool
     log: bool
+    // Logdagi vaqt uchun UTC'dan farq, soatda.
+    zone: int
     // Bu nomdagi ishlarga tegilmaydi.
     skip: List[str]
 }
@@ -196,7 +198,7 @@ fn _finish(b: Boss, me: str, r: Row, res: Result[void]) -> Result[void] {
 }
 
 fn _log(b: Boss, text: str) {
-    if b.log { print("{date.format(date.now(), 0, "%Y-%m-%d %H:%M:%S")} {text}") }
+    if b.log { print("{date.format(date.now(), b.zone, "%Y-%m-%d %H:%M:%S")} {text}") }
 }
 
 fn _worker(b: Boss, me: str, k: int, done: Channel[int]) {

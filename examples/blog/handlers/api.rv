@@ -1,0 +1,72 @@
+// JSON API. Tashqi dastur avval `/api/token` dan kalit oladi, keyin `Authorization: Bearer KALIT` bilan yozadi.
+import astra/app
+import astra/auth
+import astra/check
+import astra/orm
+import models/post
+
+struct Query { page: Option[int], user: Option[int] }
+
+struct Input { title: str, body: str }
+
+struct Login { email: str, password: str, name: str }
+
+struct Key { token: str }
+
+// Kalit faqat shu javobda ko'rinadi, 90 kun ishlaydi.
+fn token(c: app.Ctx, f: Login) -> Result[Key] {
+    check.all([check.length("name", f.name, 1, 100)])?
+    let id = c.attempt("users", "email", f.email.trim().lower(), f.password)?
+    return ok(Key(token: auth.token(c.db, id, f.name, 90)?))
+}
+
+fn index(c: app.Ctx, q: Query) -> Result[orm.Page[post.Post]] {
+    var found = post.table(c.db).order("-id")
+    match q.user {
+        some(id) => found = found.eq("user_id", id)
+        none => {}
+    }
+    return found.page(q.page.or_else(1), 20)
+}
+
+fn show(c: app.Ctx) -> Result[post.Post] { return post.table(c.db).find(c.req.int("id")?) }
+
+fn create(c: app.Ctx, f: Input) -> Result[post.Post] {
+    check.all(post.rules(f.title, f.body))?
+    return post.table(c.db).create(orm.with(f, {"user_id": c.user()?}))
+}
+
+fn update(c: app.Ctx, f: Input) -> Result[post.Post] {
+    check.all(post.rules(f.title, f.body))?
+    return post.table(c.db).update(post.mine(c)?.id, f)
+}
+
+fn delete(c: app.Ctx) -> Result[void] { return post.table(c.db).delete(post.mine(c)?.id) }
+
+fn _read(g: app.App) -> Result[app.App] {
+    var x = g
+    x.post("/token", token)
+    x.doc("API kaliti", 201)
+    x.get_with("/posts", index)
+    x.doc("Maqolalar, yangisi oldin", 200)
+    x.get("/posts/:id", show)
+    return ok(x)
+}
+
+fn _change(g: app.App) -> Result[app.App] {
+    var x = g
+    x.need_user()
+    x.post("/posts", create)
+    x.doc("Yangi maqola", 201)
+    x.put("/posts/:id", update)
+    x.doc("Faqat o'z maqolasi", 200)
+    x.delete("/posts/:id", delete)
+    return ok(x)
+}
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.group("/api", _read)?
+    x.group("/api", _change)?
+    return ok(x)
+}

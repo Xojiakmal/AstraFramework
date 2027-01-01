@@ -21,6 +21,7 @@ fn boss(db: sql.Db, handlers: List[queue.Handler]) -> Result[queue.Boss] {
         threads: 4,
         once: true,
         log: false,
+        zone: 0,
         skip: []
     ))
 }

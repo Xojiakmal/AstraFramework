@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{{ post.title }}{% end %}
+{% block main %}
+<h1>{{ post.title }}</h1>
+<p class="soft">{{ author }}, {{ date }}</p>
+<div class="text">{{ post.body }}</div>
+{% if me and me.id == post.user_id %}
+<div class="tools">
+<a href="/posts/{{ post.id }}/edit">Tahrirlash</a>
+<form method="post" action="/posts/{{ post.id }}/delete"><button class="link">O'chirish</button></form>
+</div>
+{% end %}
+<h2>Izohlar</h2>
+{% for x in comments %}
+<article><p class="soft">{{ x.author }}, {{ x.date }}</p><div class="text">{{ x.body }}</div></article>
+{% end %}
+{% if me %}
+<form class="card" method="post" action="/posts/{{ post.id }}/comments">
+<label>Izoh <textarea name="body" rows="3" maxlength="2000" required></textarea>
+{% if errors.body %}<small>{{ errors.body }}</small>{% end %}</label>
+<button>Yuborish</button>
+</form>
+{% else %}
+<p><a href="/login?next=/posts/{{ post.id }}">Kiring</a> va izoh qoldiring.</p>
+{% end %}
+{% end %}

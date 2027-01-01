@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block main %}
+<form class="search" role="search"><input name="q" type="search" value="{{ q }}" placeholder="Qidirish" aria-label="Qidirish"><button>Topish</button></form>
+{% for p in posts %}
+<article>
+<h2><a href="/posts/{{ p.id }}">{{ p.title }}</a></h2>
+<p class="soft">{{ p.author }}, {{ p.date }}</p>
+</article>
+{% end %}
+{% if not posts %}<p>{% if q %}Hech narsa topilmadi.{% else %}Hali maqola yo'q.{% end %}</p>{% end %}
+{% if pages > 1 %}
+<nav aria-label="Sahifalar">
+{% if page > 1 %}<a href="/?page={{ before }}&amp;q={{ q }}">Oldingi</a>{% end %}
+<span class="soft">{{ page }} / {{ pages }}</span>
+{% if page < pages %}<a href="/?page={{ after }}&amp;q={{ q }}">Keyingi</a>{% end %}
+</nav>
+{% end %}
+{% if hot %}
+<h2>Ko'p muhokama qilingan</h2>
+<ol>{% for p in hot %}<li><a href="/posts/{{ p.id }}">{{ p.title }}</a> <span class="soft">{{ p.n }} izoh</span></li>{% end %}</ol>
+{% end %}
+{% end %}

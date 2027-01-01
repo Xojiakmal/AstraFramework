@@ -1,0 +1,29 @@
+import astra/app
+import astra/check
+import astra/migrate
+import astra/orm
+import sql
+import web
+
+struct Post {
+    id: int
+    title: str
+    body: str
+    user_id: int
+    created_at: int
+    updated_at: int
+}
+
+fn table(db: sql.Db) -> orm.Table[Post] { return orm.table(db, "posts") }
+
+// Kirgan odamning `:id` dagi maqolasi. Birovniki bo'lsa ham, yo'q bo'lsa ham 404.
+fn mine(c: app.Ctx) -> Result[Post] { return web.found(table(c.db).eq("id", c.req.int("id")?).eq("user_id", c.user()?).first()?) }
+
+// Sayt va API uchun bir xil.
+fn rules(title: str, body: str) -> List[check.Check] { return [check.length("title", title.trim(), 3, 200), check.required("body", body)] }
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.model(table(a.db), [migrate.long("body"), migrate.cascade("user_id", "users")])
+    return ok(x)
+}

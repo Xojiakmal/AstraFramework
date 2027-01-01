@@ -1,0 +1,21 @@
+import astra/app
+import astra/migrate
+import astra/orm
+import sql
+
+struct Comment {
+    id: int
+    body: str
+    post_id: int
+    user_id: int
+    created_at: int
+    updated_at: int
+}
+
+fn table(db: sql.Db) -> orm.Table[Comment] { return orm.table(db, "comments") }
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.model(table(a.db), [migrate.long("body"), migrate.cascade("post_id", "posts"), migrate.cascade("user_id", "users")])
+    return ok(x)
+}

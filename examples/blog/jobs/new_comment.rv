@@ -1,0 +1,39 @@
+// Yangi izoh haqida maqola muallifiga xat.
+import astra/app
+import astra/mail
+import astra/queue
+import models/comment
+import models/post
+import models/user
+import sql
+import web
+
+struct Data { id: int }
+
+fn push(db: sql.Db, data: Data) -> Result[int] { return queue.push(db, "new_comment", data) }
+
+fn run(j: queue.Job, data: Data) -> Result[void] {
+    // Izoh shu orada o'chirilgan bo'lishi mumkin.
+    match comment.table(j.db).eq("id", data.id).first()? {
+        some(x) => {
+            let p = post.table(j.db).find(x.post_id)?
+            if p.user_id == x.user_id { return ok() }
+            let to = user.table(j.db).find(p.user_id)?
+            var m = mail.letter(to.email, "Yangi izoh: {p.title}")
+            m.html = web.render("mail/comment.html", {
+                "post": p,
+                "text": x.body,
+                "from": user.table(j.db).find(x.user_id)?.name,
+                "link": "{j.env.get("APP_URL")?}/posts/{p.id}"
+            })?
+            return mail.send(j.db, m)
+        }
+        none => return ok()
+    }
+}
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.job("new_comment", run)
+    return ok(x)
+}

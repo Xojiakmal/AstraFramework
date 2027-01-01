@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Parolni tiklash{% end %}
+{% block main %}
+<h1>Parolni tiklash</h1>
+{% if sent %}
+<p>{{ email }} ro'yxatdan o'tgan bo'lsa, unga havola yuborildi. Havola bir soat ishlaydi.</p>
+{% else %}
+<form class="card" method="post">
+<label>Email <input name="email" type="email" autocomplete="email" required></label>
+<button>Havola yuborish</button>
+</form>
+{% end %}
+{% end %}

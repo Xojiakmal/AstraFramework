@@ -1,0 +1,21 @@
+{
+  "ops": [
+    {
+      "op": "create",
+      "table": "users",
+      "schema": {
+        "name": "users",
+        "columns": [
+          {"name":"id","type":"int","null":false,"size":0,"zero":"0"},
+          {"name":"name","type":"str","null":false,"size":0,"zero":""},
+          {"name":"email","type":"str","null":false,"size":0,"zero":""},
+          {"name":"created_at","type":"int","null":false,"size":0,"zero":"0"}
+        ],
+        "key": ["id"],
+        "indexes": [],
+        "refs": []
+      }
+    },
+    {"op":"index","table":"users","index":{"name":"users_email_unique","columns":["email"],"unique":true}}
+  ]
+}

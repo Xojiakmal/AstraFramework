@@ -1,0 +1,19 @@
+import astra/app
+import astra/migrate
+import astra/orm
+import sql
+
+struct User {
+    id: int
+    name: str
+    email: str
+    created_at: int
+}
+
+fn table(db: sql.Db) -> orm.Table[User] { return orm.table(db, "users") }
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.model(table(a.db), [migrate.unique("email")])
+    return ok(x)
+}

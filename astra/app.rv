@@ -295,6 +295,9 @@ fn open(url: str) -> Result[App] {
 // Muhit o'zgaruvchisi, bo'lmasa `.env` dagi qiymat.
 fn App.env(self, name: str) -> Result[str] { return self._env.get(name) }
 
+// Muhitda ham, `.env` da ham yo'q sozlamaning qiymati.
+fn App.preset(inout self, name: str, value: str) { self._env.preset(name, value) }
+
 fn App._note(inout self, text: str) {
     if self._wrong == "" { self._wrong = text }
 }
@@ -709,6 +712,7 @@ fn App.boss(self) -> queue.Boss {
         threads: 4,
         once: false,
         log: self.log,
+        zone: self.zone,
         skip: []
     )
 }

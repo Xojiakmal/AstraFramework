@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Maqola{% end %}
+{% block main %}
+<h1>Maqola</h1>
+<form class="card wide" method="post">
+<label>Sarlavha <input name="title" value="{% if old.title %}{{ old.title }}{% end %}" maxlength="200" required>
+{% if errors.title %}<small>{{ errors.title }}</small>{% end %}</label>
+<label>Matn <textarea name="body" rows="12" required>{% if old.body %}{{ old.body }}{% end %}</textarea>
+{% if errors.body %}<small>{{ errors.body }}</small>{% end %}</label>
+<button>Saqlash</button>
+</form>
+{% end %}
