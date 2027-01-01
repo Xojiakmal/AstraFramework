@@ -1,0 +1,665 @@
+// Ilova: sozlamalar, yo'llar, guruhlar, xato javoblari va buyruqlar.
+import astra/auth
+import astra/check
+import astra/migrate
+import astra/orm
+import fs
+import json
+import os
+import sql
+import web
+
+// ---- So'rov ----
+
+// Handler oladigan hamma narsa.
+struct Ctx {
+    req: web.Req
+    db: sql.Db
+    // Middleware qo'shadigan qiymatlar: `c.page` ularni shablonga ham beradi.
+    vars: Map[str, json.Json]
+    _env: Map[str, str]
+    _user: int
+    _status: int
+    _limits: bool
+}
+
+// Middleware'lar orasida `web` orqali o'tadigan qism.
+struct State {
+    _db: sql.Db
+    _vars: Map[str, json.Json]
+    _env: Map[str, str]
+    _user: int
+    _limits: bool
+}
+
+fn _ctx(r: web.Req, s: State, status: int) -> Ctx {
+    return Ctx(
+        req: r,
+        db: s._db,
+        vars: s._vars,
+        _env: s._env,
+        _user: s._user,
+        _status: status,
+        _limits: s._limits
+    )
+}
+
+fn _state(c: Ctx) -> State { return State(_db: c.db, _vars: c.vars, _env: c._env, _user: c._user, _limits: c._limits) }
+
+// Kirgan foydalanuvchi raqami. Kirmagan bo'lsa, 401.
+fn Ctx.user(self) -> Result[int] {
+    if self._user > 0 { return ok(self._user) }
+    return auth.user(self.db, self.req)
+}
+
+// Kirgan va shu rolga ega.
+fn Ctx.can(self, role: str) -> Result[bool] {
+    match self.user() {
+        ok(id) => return auth.has_role(self.db, id, role)
+        err(e) => return if e.code == 401 { ok(false) } else { err(e) }
+    }
+}
+
+// Kirmagan bo'lsa 401, roli yo'q bo'lsa 403.
+fn Ctx.need(self, role: str) -> Result[void] {
+    if auth.has_role(self.db, self.user()?, role)? { return ok() }
+    return web.fail(403, "Bu amalga ruxsat yo'q")
+}
+
+// Sessiya ochadi: avval `attempt` yoki boshqa tekshiruvdan o'tgan bo'lsin.
+fn Ctx.login(self, user: int, inout rep: web.Reply) -> Result[void] { return auth.login(self.db, self.req, user, &rep) }
+
+fn Ctx.logout(self, inout rep: web.Reply) -> Result[void] { return auth.logout(self.db, self.req, &rep) }
+
+// Login va parolni tekshiradi, urinishlar soni cheklangan: `c.attempt("users", "email", f.email, f.password)?`.
+fn Ctx.attempt(self, table: str, col: str, login: str, password: str) -> Result[int] {
+    if self._limits {
+        web.allow("astra-login {self.req.ip}", 30, 60)?
+        web.allow("astra-login {self.req.ip} {login.lower()}", 5, 60)?
+    }
+    return auth.attempt(self.db, table, col, login, password)
+}
+
+// Shablon: `vars` va `data` birga beriladi, bir xil nomda `data` ustun.
+fn Ctx.page(self, name: str, data: json.Json) -> Result[web.Reply] { return web.page(200, name, _merge(self.vars, data)) }
+
+fn _merge(vars: Map[str, json.Json], data: json.Json) -> json.Json {
+    var all = vars
+    match data {
+        map(m) => {
+            for k, v in m { all[k] = v }
+        }
+        _ => {}
+    }
+    return json.Json.map(all)
+}
+
+// Kirishdan keyin qaytiladigan manzil (`?next=`). Boshqa saytga olib boradigani e'tiborsiz qoladi.
+fn Ctx.next(self, other: str) -> str {
+    let to = self.req.query.get_or("next", "")
+    if not to.starts_with("/") or to.starts_with("//") or to.contains("\\") { return other }
+    for i in 0..to.len {
+        if to.byte(i) < 32 or to.byte(i) == 127 { return other }
+    }
+    return to
+}
+
+// Muhit o'zgaruvchisi, bo'lmasa `.env` dagi qiymat. Yo'q bo'lsa, xato.
+fn Ctx.env(self, name: str) -> Result[str] { return _env(self._env, name) }
+
+fn _env(file: Map[str, str], name: str) -> Result[str] {
+    match os.env(name) {
+        some(v) => return ok(v)
+        none => {}
+    }
+    match file.get(name) {
+        some(v) => return ok(v)
+        none => return err("{name} sozlamasi berilmagan (.env)")
+    }
+}
+
+// ---- Ilova ----
+
+struct Route {
+    method: str
+    path: str
+    // Javob kodi, JSON yo'llari uchun.
+    status: int
+    about: str
+    // Kirish kerakmi va qaysi rollar.
+    user: bool
+    roles: List[str]
+    query: Option[json.Type]
+    input: Option[json.Type]
+    output: Option[json.Type]
+    _run: fn(Ctx) -> Result[web.Reply]
+}
+
+struct Socket {
+    path: str
+    _run: fn(Ctx, web.Socket) -> Result[void]
+}
+
+struct Static { prefix: str, dir: str }
+
+struct Command {
+    name: str
+    about: str
+    _run: fn(App, List[str]) -> Result[void]
+}
+
+struct App {
+    db: sql.Db
+    url: str
+    // Hujjat va xatolarda ko'rinadigan nom.
+    name: str
+    host: str
+    port: int
+    // 0: yadrolar soniga qarab.
+    workers: int
+    max_body: int
+    log: bool
+    cors: List[str]
+    proxies: List[str]
+    // Shablonlar papkasi, bo'lmasa ishlatilmaydi.
+    views: str
+    // Kirish sahifasi: brauzerdagi 401 shu yerga o'tkaziladi. Bo'sh bo'lsa, xato sahifasi ko'rinadi.
+    login: str
+    // Xato sahifasi shabloni: `code`, `error` va `fields` beriladi.
+    error_view: str
+    migrations: str
+    // Kirish urinishlarini cheklash. Faqat testlarda o'chiriladi.
+    limits: bool
+    _env: Map[str, str]
+    _prefix: str
+    _user: bool
+    _roles: List[str]
+    _routes: List[Route]
+    _sockets: List[Socket]
+    _statics: List[Static]
+    _uses: List[fn(Ctx, fn(Ctx) -> Result[web.Reply]) -> Result[web.Reply]]
+    _models: List[migrate.Schema]
+    _commands: List[Command]
+    _wrong: str
+}
+
+// `.env` va muhitdagi DATABASE_URL, HOST, PORT, WORKERS bilan yangi ilova.
+fn new() -> Result[App] { return open("") }
+
+// Boshqa bazada: testlar uchun. `url` bo'sh bo'lsa, DATABASE_URL.
+fn open(url: str) -> Result[App] {
+    let env = if fs.exists(".env") { _read_env(fs.read(".env")?)? } else { {} }
+    let at = if url != "" { url } else { _env(env, "DATABASE_URL").or_else("sqlite:app.db") }
+    return ok(App(
+        db: sql.open_with(at, _number(env, "DATABASE_POOL", 0)?)?,
+        url: at,
+        name: _env(env, "APP_NAME").or_else("Astra"),
+        host: _env(env, "HOST").or_else("127.0.0.1"),
+        port: _number(env, "PORT", 8000)?,
+        workers: _number(env, "WORKERS", 0)?,
+        max_body: 10 * 1024 * 1024,
+        log: true,
+        cors: [],
+        proxies: ["127.0.0.1", "::1"],
+        views: "templates",
+        login: "",
+        error_view: "",
+        migrations: "migrations",
+        limits: true,
+        _env: env,
+        _prefix: "",
+        _user: false,
+        _roles: [],
+        _routes: [],
+        _sockets: [],
+        _statics: [],
+        _uses: [],
+        _models: [],
+        _commands: [],
+        _wrong: ""
+    ))
+}
+
+fn _number(env: Map[str, str], name: str, other: int) -> Result[int] {
+    match _env(env, name) {
+        ok(v) => {
+            match v.to_int() {
+                some(n) => return ok(n)
+                none => return err("{name} butun son bo'lishi kerak: {v}")
+            }
+        }
+        err(_) => return ok(other)
+    }
+}
+
+fn _read_env(text: str) -> Result[Map[str, str]] {
+    var out: Map[str, str] = {}
+    for i, raw in text.split("\n") {
+        var line = raw.trim()
+        if line == "" or line.starts_with("#") { continue }
+        if line.starts_with("export ") { line = line.slice(7, line.len).trim() }
+        let at = line.find("=").or_else(0)
+        // Qator matni ko'rsatilmaydi: ichida parol bo'lishi mumkin.
+        if at == 0 { return err(".env, {i + 1}-qator: `NOM=qiymat` bo'lishi kerak") }
+        var v = line.slice(at + 1, line.len).trim()
+        if v.starts_with("\"") or v.starts_with("'") {
+            let end = v.slice(1, v.len).find(v.slice(0, 1))
+            match end {
+                some(n) => v = v.slice(1, n + 1)
+                none => return err(".env, {i + 1}-qator: qo'shtirnoq yopilmagan")
+            }
+        } else {
+            match v.find(" #") {
+                some(n) => v = v.slice(0, n).trim()
+                none => {}
+            }
+        }
+        out[line.slice(0, at).trim()] = v
+    }
+    return ok(out)
+}
+
+// Muhit o'zgaruvchisi, bo'lmasa `.env` dagi qiymat.
+fn App.env(self, name: str) -> Result[str] { return _env(self._env, name) }
+
+fn App._note(inout self, text: str) {
+    if self._wrong == "" { self._wrong = text }
+}
+
+// ---- Yo'llar ----
+
+fn _type[T: Json](of: Option[T]) -> json.Type {
+    let s: json.Shape[T] = json.shape()
+    return s.type
+}
+
+fn App._add(inout self, method: str, path: str, query: Option[json.Type], input: Option[json.Type], output: Option[json.Type], run: fn(Ctx) -> Result[web.Reply]) {
+    // Guruhning o'z manzili: `g.get("/")` `/api` bo'ladi, `/api/` emas.
+    let full = if self._prefix != "" and path == "/" { self._prefix } else { "{self._prefix}{path}" }
+    match output {
+        some(t) => {
+            if _is_reply(t) { self._note("{method} {full}: `web.Reply` qaytaradigan handler uchun `page`, `form` yoki `route` ishlating") }
+        }
+        none => {}
+    }
+    self._routes.push(Route(
+        method: method,
+        path: full,
+        status: 200,
+        about: "",
+        user: false,
+        roles: [],
+        query: query,
+        input: input,
+        output: output,
+        _run: run
+    ))
+}
+
+fn _is_reply(t: json.Type) -> bool {
+    match t {
+        object(_, fields) => {
+            for f in fields {
+                if f.name == "_cookies" { return true }
+            }
+            return false
+        }
+        _ => return false
+    }
+}
+
+// Qiymat JSON bo'lib yuboriladi, `null` (masalan, `none`) 204 beradi.
+fn _send(c: Ctx, j: json.Json) -> Result[web.Reply] {
+    if j.is_null() {
+        var rep = web.text(204, "")?
+        rep.headers = {}
+        return ok(rep)
+    }
+    return web.json(c._status, j)
+}
+
+// JSON qaytaradigan GET: `a.get("/posts", fn(c: app.Ctx) -> Result[List[Post]] ...)`.
+fn App.get[O: Json](inout self, path: str, f: fn(Ctx) -> Result[O]) {
+    let o: Option[O] = none
+    self._add("GET", path, none, none, some(_type(o)), fn(c: Ctx) -> Result[web.Reply] { return _send(c, f(c)?) })
+}
+
+// Manzildagi `?a=1&b=2` struct bo'lib keladi.
+fn App.get_with[Q: Json, O: Json](inout self, path: str, f: fn(Ctx, Q) -> Result[O]) {
+    let q: Option[Q] = none
+    let o: Option[O] = none
+    self._add("GET", path, some(_type(q)), none, some(_type(o)), fn(c: Ctx) -> Result[web.Reply] {
+        let x: Q = c.req.args()?
+        return _send(c, f(c, x)?)
+    })
+}
+
+fn App._write[I: Json, O: Json](inout self, method: str, path: str, f: fn(Ctx, I) -> Result[O]) {
+    let i: Option[I] = none
+    let o: Option[O] = none
+    self._add(method, path, none, some(_type(i)), some(_type(o)), fn(c: Ctx) -> Result[web.Reply] {
+        let x: I = c.req.data()?
+        return _send(c, f(c, x)?)
+    })
+}
+
+// So'rov tanasi (JSON yoki forma) struct bo'lib keladi, qaytgan qiymat JSON bo'lib ketadi.
+fn App.post[I: Json, O: Json](inout self, path: str, f: fn(Ctx, I) -> Result[O]) { self._write("POST", path, f) }
+
+fn App.put[I: Json, O: Json](inout self, path: str, f: fn(Ctx, I) -> Result[O]) { self._write("PUT", path, f) }
+
+fn App.patch[I: Json, O: Json](inout self, path: str, f: fn(Ctx, I) -> Result[O]) { self._write("PATCH", path, f) }
+
+// Muvaffaqiyatda 204.
+fn App.delete(inout self, path: str, f: fn(Ctx) -> Result[void]) {
+    self._add("DELETE", path, none, none, none, fn(c: Ctx) -> Result[web.Reply] {
+        f(c)?
+        return _send(c, json.Json.null)
+    })
+}
+
+// HTML sahifa (GET).
+fn App.page(inout self, path: str, f: fn(Ctx) -> Result[web.Reply]) { self._add("GET", path, none, none, none, f) }
+
+// HTML forma (POST).
+fn App.form[I: Json](inout self, path: str, f: fn(Ctx, I) -> Result[web.Reply]) {
+    let i: Option[I] = none
+    self._add("POST", path, none, some(_type(i)), none, fn(c: Ctx) -> Result[web.Reply] {
+        let x: I = c.req.data()?
+        return f(c, x)
+    })
+}
+
+// Boshqa hamma holat: fayl yuklash, webhook, o'z javob turi.
+fn App.route(inout self, method: str, path: str, f: fn(Ctx) -> Result[web.Reply]) {
+    if not ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(method) { self._note("{path}: noma'lum metod {method}") }
+    self._add(method, path, none, none, none, f)
+}
+
+// Oxirgi qo'shilgan yo'lning izohi va javob kodi: `a.doc("Yangi maqola", 201)`.
+fn App.doc(inout self, about: str, status: int) {
+    if self._routes.len == 0 {
+        self._note("`doc` yo'ldan keyin yoziladi")
+        return
+    }
+    if status < 200 or status > 299 { self._note("{about}: javob kodi 200..299 bo'lsin") }
+    let i = self._routes.len - 1
+    self._routes[i].about = about
+    self._routes[i].status = status
+}
+
+// Real vaqt. Guruhda faqat `need` va `need_user` ta'sir qiladi.
+fn App.ws(inout self, path: str, f: fn(Ctx, web.Socket) -> Result[void]) { self._sockets.push(Socket(path: "{self._prefix}{path}", _run: f)) }
+
+fn App.static(inout self, prefix: str, dir: str) { self._statics.push(Static(prefix: "{self._prefix}{prefix}", dir: dir)) }
+
+// Har so'rovni o'rab oladi: `fn(c, next)` ichida `next(c)` chaqiriladi. Guruhda faqat shu guruh yo'llari uchun.
+fn App.use(inout self, f: fn(Ctx, fn(Ctx) -> Result[web.Reply]) -> Result[web.Reply]) { self._uses.push(f) }
+
+// Guruh yo'llari faqat kirganlar uchun.
+fn App.need_user(inout self) {
+    if self._prefix == "" { self._note("`need_user` faqat guruh ichida ishlaydi") }
+    self._user = true
+}
+
+// Guruh yo'llari faqat shu rol egalari uchun.
+fn App.need(inout self, role: str) {
+    self.need_user()
+    self._roles.push(role)
+}
+
+// Bir xil boshlanadigan yo'llar: `a.group("/api", api.routes)?`, bunda `fn routes(g: app.App) -> Result[app.App]`.
+fn App.group(inout self, prefix: str, build: fn(App) -> Result[App]) -> Result[void] {
+    if not prefix.starts_with("/") or prefix.ends_with("/") { return err("guruh manzili `/api` ko'rinishida bo'lsin: {prefix}") }
+    var g = self
+    g._prefix = "{self._prefix}{prefix}"
+    g._user = false
+    g._roles = []
+    g._routes = []
+    g._sockets = []
+    g._statics = []
+    g._uses = []
+    g._models = []
+    g._commands = []
+    let done = build(g)?
+    if done._wrong != "" { self._note(done._wrong) }
+    for r in done._routes {
+        var x = r
+        x.user = r.user or done._user
+        x.roles = done._roles + r.roles
+        x._run = _guarded(done, r._run)
+        self._routes.push(x)
+    }
+    for s in done._sockets {
+        if done._uses.len > 0 { self._note("{s.path}: guruh middleware'i WebSocket'da ishlamaydi, `need` ishlating yoki guruhdan chiqaring") }
+        let run = s._run
+        let need = done._user
+        let roles = done._roles
+        self._sockets.push(Socket(path: s.path, _run: fn(c: Ctx, w: web.Socket) -> Result[void] { return run(if need { _allowed(c, roles)? } else { c }, w) }))
+    }
+    for s in done._statics {
+        if done._user or done._uses.len > 0 { self._note("{s.prefix}: statik fayllar hammaga ochiq, yopiq guruhdan chiqaring") }
+        self._statics.push(s)
+    }
+    self._models = self._models + done._models
+    self._commands = self._commands + done._commands
+    return ok()
+}
+
+fn _allowed(c: Ctx, roles: List[str]) -> Result[Ctx] {
+    var x = c
+    x._user = c.user()?
+    for r in roles { x.need(r)? }
+    return ok(x)
+}
+
+// Avval kirish va rol, keyin middleware'lar qo'shilgan tartibda, oxirida handler.
+fn _guarded(g: App, last: fn(Ctx) -> Result[web.Reply]) -> fn(Ctx) -> Result[web.Reply] {
+    var run = last
+    for i in 0..g._uses.len { run = _wrap(g._uses[g._uses.len - 1 - i], run) }
+    if not g._user { return run }
+    let inner = run
+    let roles = g._roles
+    return fn(c: Ctx) -> Result[web.Reply] { return inner(_allowed(c, roles)?) }
+}
+
+fn _wrap(f: fn(Ctx, fn(Ctx) -> Result[web.Reply]) -> Result[web.Reply], next: fn(Ctx) -> Result[web.Reply]) -> fn(Ctx) -> Result[web.Reply] {
+    return fn(c: Ctx) -> Result[web.Reply] { return f(c, next) }
+}
+
+// Jadval modeli: `make:migration` uni bazaning joriy ko'rinishi bilan solishtiradi.
+fn App.model[T: Json](inout self, t: orm.Table[T], rules: List[migrate.Rule]) {
+    let s: json.Shape[T] = json.shape()
+    match migrate.schema(t.name, s.fields, rules) {
+        ok(x) => self._models.push(x)
+        err(e) => self._note(e.message)
+    }
+}
+
+// O'z buyrug'ingiz: `dastur nom a b` uni `["a", "b"]` bilan chaqiradi.
+fn App.command(inout self, name: str, about: str, f: fn(App, List[str]) -> Result[void]) { self._commands.push(Command(name: name, about: about, _run: f)) }
+
+fn App.routes(self) -> List[Route] { return self._routes }
+
+fn App.models(self) -> List[migrate.Schema] { return self._models }
+
+// ---- Xatolar ----
+
+// Baza xatosi mijoz tushunadigan kodga o'tadi.
+fn _known(r: Result[web.Reply]) -> Result[web.Reply] {
+    match r {
+        ok(x) => return ok(x)
+        err(e) => {
+            if e.code == sql.DUPLICATE { return web.fail(409, "Bunday yozuv allaqachon bor") }
+            if e.code == sql.REFERENCE { return web.fail(409, "Bog'langan yozuv yo'q yoki hali ishlatilmoqda") }
+            if e.code == sql.RETRY { return web.fail(503, "Baza band, qayta urinib ko'ring") }
+            return err(e)
+        }
+    }
+}
+
+fn _html(s: str) -> str { return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+// Manzil qismi sifatida: harf, son va `/-_.~` dan boshqasi %XX bo'ladi.
+fn escape(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    var out = ""
+    for i in 0..s.len {
+        let c = s.byte(i)
+        let good = c >= 97 and c <= 122 or c >= 65 and c <= 90 or c >= 45 and c <= 57 or c == 95 or c == 126
+        out += if good { s.slice(i, i + 1) } else { "%{hex.slice(c / 16, c / 16 + 1)}{hex.slice(c % 16, c % 16 + 1)}" }
+    }
+    return out
+}
+
+fn _error(r: web.Req, s: State, code: int, text: str, login: str, view: str) -> Result[web.Reply] {
+    let fields = if code == 422 { check.fields(text) } else { {} }
+    let short = if fields.len > 0 { "Ma'lumotlar noto'g'ri to'ldirilgan" } else { text }
+    if not r.header("accept").or_else("").contains("text/html") {
+        var body: Map[str, json.Json] = {"error": short}
+        if fields.len > 0 { body["fields"] = fields }
+        return web.json(code, body)
+    }
+    if code == 401 and login != "" and r.method == "GET" and r.path != login {
+        var q: List[str] = []
+        for k, v in r.query { q.push("{escape(k)}={escape(v)}") }
+        let to = if q.len == 0 { r.path } else { "{r.path}?{q.join("&")}" }
+        return web.redirect("{login}?next={escape(to)}")
+    }
+    if view != "" { return web.page(code, view, _merge(s._vars, {"code": code, "error": short, "fields": fields})) }
+    let style = "body\{font:18px/1.5 system-ui,sans-serif;max-width:40rem;margin:15vh auto;padding:0 1rem\}h1\{font-size:4rem;margin:0\}p\{white-space:pre-wrap\}"
+    return web.html(code, "<!doctype html><html lang=\"uz\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{code}</title><style>{style}</style><h1>{code}</h1><p>{_html(text)}</p></html>")
+}
+
+// ---- Ishga tushirish ----
+
+// `web` ilovasi: hamma yo'l va sozlama bilan, hali yoqilmagan.
+fn App.mount(self) -> Result[web.App[State]] {
+    if self._wrong != "" { return err(self._wrong) }
+    var w = web.app(State(_db: self.db, _vars: {}, _env: self._env, _user: 0, _limits: self.limits))
+    w.host = self.host
+    if self.workers > 0 { w.workers = self.workers }
+    w.max_body = self.max_body
+    w.log = self.log
+    w.cors = self.cors
+    w.proxies = self.proxies
+    if fs.is_dir(self.views) { w.templates(self.views)? }
+    for f in self._uses {
+        w.use(fn(r: web.Req, s: State, next: web.Next[State]) -> Result[web.Reply] {
+            return _known(f(_ctx(r, s, 200), fn(c: Ctx) -> Result[web.Reply] { return next.run(c.req, _state(c)) }))
+        })
+    }
+    for r in self._routes {
+        let run = r._run
+        let status = r.status
+        let h = fn(q: web.Req, s: State) -> Result[web.Reply] { return _known(run(_ctx(q, s, status))) }
+        match r.method {
+            "GET" => w.get(r.path, h)
+            "POST" => w.post(r.path, h)
+            "PUT" => w.put(r.path, h)
+            "PATCH" => w.patch(r.path, h)
+            _ => w.delete(r.path, h)
+        }
+    }
+    for x in self._sockets {
+        let run = x._run
+        w.ws(x.path, fn(r: web.Req, s: State, k: web.Socket) -> Result[void] { return run(_ctx(r, s, 200), k) })
+    }
+    for x in self._statics { w.static(x.prefix, x.dir)? }
+    let login = self.login
+    let view = self.error_view
+    w.on_error(fn(r: web.Req, s: State, code: int, text: str) -> Result[web.Reply] { return _error(r, s, code, text, login, view) })
+    return ok(w)
+}
+
+// Serverni yoqadi va to'xtatilguncha kutadi.
+fn App.serve(self) -> Result[void] {
+    let w = self.mount()?
+    let wait = self._waiting()?
+    if wait > 0 { print("Diqqat: {wait} ta migratsiya qo'llanmagan, `migrate` buyrug'ini bajaring") }
+    if migrate.drift(self.migrations, self._models) { print("Diqqat: modellar migratsiyalardan farq qiladi, `make:migration` buyrug'ini bajaring") }
+    if wait == 0 { auth.clean(self.db)? }
+    return w.run(self.port)
+}
+
+fn App._waiting(self) -> Result[int] {
+    var n = 0
+    if not migrate.ready(self.db)? { n = 1 }
+    for s in migrate.status(self.db, self.migrations)? {
+        if not s.done { n += 1 }
+    }
+    return ok(n)
+}
+
+// Birinchi argumentdagi buyruqni bajaradi, argument bo'lmasa, serverni yoqadi.
+fn App.run(self) -> Result[void] {
+    let all = args()
+    return self.call(all.get(0).or_else("serve"), all.slice(min(1, all.len), all.len))
+}
+
+fn App.call(self, name: str, rest: List[str]) -> Result[void] {
+    if self._wrong != "" { return err(self._wrong) }
+    for c in self._commands {
+        if c.name == name {
+            let run = c._run
+            return run(self, rest)
+        }
+    }
+    match name {
+        "serve" => return self.serve()
+        "migrate" => {
+            let done = migrate.up(self.db, self.url, self.migrations)?
+            for m in done { print("+ {m}") }
+            if done.len == 0 { print("Yangi migratsiya yo'q") }
+            return ok()
+        }
+        "rollback" => {
+            let done = migrate.down(self.db, self.url, self.migrations)?
+            for m in done { print("- {m}") }
+            if done.len == 0 { print("Qaytariladigan migratsiya yo'q") }
+            return ok()
+        }
+        "status" => {
+            for s in migrate.status(self.db, self.migrations)? { print("{if s.done { "+" } else if s.broken { "!" } else { " " }} {s.name}") }
+            return ok()
+        }
+        "make:migration" => return self._make(rest)
+        "routes" => {
+            for r in self._routes { print("{r.method}{" ".repeat(6 - r.method.len)} {r.path}{if r.roles.len > 0 { "  [{r.roles.join(", ")}]" } else if r.user { "  [kirgan]" } else { "" }}{if r.about == "" { "" } else { "  {r.about}" }}") }
+            for s in self._sockets { print("WS     {s.path}") }
+            return ok()
+        }
+        _ => {
+            print("Buyruqlar: serve, migrate, rollback, status, make:migration [nom] [--yes] [--empty], routes")
+            for c in self._commands { print("  {c.name}  {c.about}") }
+            return err("noma'lum buyruq: {name}")
+        }
+    }
+}
+
+fn App._make(self, rest: List[str]) -> Result[void] {
+    var name = ""
+    var yes = false
+    var empty = false
+    for a in rest {
+        if a == "--yes" { yes = true } else if a == "--empty" { empty = true } else if a.starts_with("-") or name != "" { return err("noma'lum argument: {a}") } else { name = a }
+    }
+    let ask = if yes {
+        fn(q: str) -> Option[bool] {
+            print("{q} ha")
+            return some(true)
+        }
+    } else { migrate.ask }
+    match migrate.make(self.migrations, self._models, name, empty, ask)? {
+        some(path) => {
+            print("+ {path}")
+            for m in migrate.files(self.migrations)? {
+                if path.ends_with("/{m.name}.json") {
+                    for o in m.ops { print("  {migrate.describe(o)}") }
+                }
+            }
+        }
+        none => print("O'zgarish yo'q")
+    }
+    return ok()
+}

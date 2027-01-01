@@ -1,0 +1,155 @@
+import astra/migrate
+import astra/orm
+import fs
+import json
+import os
+import sql
+
+enum Role { admin, user }
+
+struct User { id: int, email: str, name: str }
+
+struct User2 {
+    id: int
+    email: str
+    full_name: str
+    role: Role
+    bio: Option[str]
+    likes: List[str]
+}
+
+struct Post {
+    id: int
+    user_id: int
+    title: str
+    body: str
+    views: Option[int]
+}
+
+struct Post2 {
+    id: int
+    user_id: int
+    parent_id: Option[int]
+    title: str
+    body: str
+    views: int
+}
+
+struct Link { post_id: int, user_id: int }
+
+fn model[T: Json](t: Option[T], name: str, rules: List[migrate.Rule]) -> Result[migrate.Schema] {
+    let s: json.Shape[T] = json.shape()
+    return migrate.schema(name, s.fields, rules)
+}
+
+fn v1() -> Result[List[migrate.Schema]] {
+    let u: Option[User] = none
+    let p: Option[Post] = none
+    return ok([model(p, "posts", [migrate.refs("user_id", "users"), migrate.long("body")])?, model(u, "users", [migrate.unique("email"), migrate.size("name", 100)])?])
+}
+
+fn v2() -> Result[List[migrate.Schema]] {
+    let u: Option[User2] = none
+    let p: Option[Post2] = none
+    let l: Option[Link] = none
+    return ok([
+        model(u, "users", [migrate.unique("email"), migrate.size("full_name", 100), migrate.index("role,email")])?,
+        model(p, "posts", [migrate.cascade("user_id", "users"), migrate.nullify("parent_id", "posts"), migrate.long("body"), migrate.index("title")])?,
+        model(l, "links", [migrate.key("post_id,user_id"), migrate.cascade("post_id", "posts"), migrate.cascade("user_id", "users")])?
+    ])
+}
+
+fn yes(q: str) -> Option[bool] {
+    print("  ? {q}")
+    return some(true)
+}
+
+fn no(q: str) -> Option[bool] { return some(false) }
+
+fn nobody(q: str) -> Option[bool] { return none }
+
+fn show(name: str, db: sql.Db, dir: str) -> Result[void] {
+    print(name)
+    for s in migrate.status(db, dir)? { print("  {s}") }
+    return ok()
+}
+
+fn run(url: str, dir: str) -> Result[void] {
+    let db = sql.open(url)?
+    for t in ["links", "posts", "users", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles"] { db.exec("drop table if exists {t}", [])? }
+    print(migrate.make(dir, v1()?, "", false, nobody)?.is_some(), migrate.make(dir, v1()?, "", false, nobody))
+    for m in migrate.files(dir)? {
+        for o in m.ops { print("  {migrate.describe(o)}") }
+    }
+    print(migrate.up(db, url, dir), migrate.up(db, url, dir))
+    let users: orm.Table[User] = orm.table(db, "users")
+    let posts: orm.Table[Post] = orm.table(db, "posts")
+    let a = users.create({"email": "a@a.uz", "name": "Ali"})?
+    let b = users.create({"email": "A@a.uz", "name": "Katta harf boshqa"})?
+    posts.create({"user_id": a.id, "title": "bir", "body": "x".repeat(70000), "views": json.Json.null})?
+    posts.create({"user_id": b.id, "title": "ikki", "body": "y", "views": 5})?
+    posts.delete(posts.create({"user_id": b.id, "title": "uch", "body": "y", "views": 5})?.id)?
+    for r in [users.create({"email": "a@a.uz", "name": "x"}).is_err(), posts.create({"user_id": 99, "title": "a", "body": ""}).is_err(), users.delete(a.id).is_err()] { print(r) }
+
+    // Ikkinchi ko'rinish: nom almashishi, yangi ustun va jadvallar, `null` dan majburiyga.
+    print(migrate.make(dir, v2()?, "", false, nobody))
+    print(migrate.make(dir, v2()?, "", false, no))
+    print(migrate.make(dir, v2()?, "ikkinchi", false, yes)?.is_some(), migrate.make(dir, v2()?, "", false, nobody))
+    for o in migrate.files(dir)?[1].ops { print("  {migrate.describe(o)}") }
+    show("oldin", db, dir)?
+    print(migrate.up(db, url, dir))
+    show("keyin", db, dir)?
+    let users2: orm.Table[User2] = orm.table(db, "users")
+    let posts2: orm.Table[Post2] = orm.table(db, "posts")
+    for u in users2.order("id").all()? { print("  {u}") }
+    for p in posts2.order("id").all()? { print("  {p.id} {p.user_id} {p.parent_id} {p.title} {p.body.len} {p.views}") }
+    // O'chirilgan raqam qayta berilmaydi.
+    let child = posts2.create({"user_id": b.id, "parent_id": 1, "title": "bola", "body": "", "views": 0})?
+    print(child.id > 3)
+    db.exec("insert into links(post_id, user_id) values(1, 1)", [])?
+    print(db.exec("insert into links(post_id, user_id) values(1, 1)", []).is_err())
+    users2.delete(a.id)?
+    print(posts2.count(), posts2.find(child.id)?.parent_id, db.query("select * from links", []))
+
+    print(migrate.down(db, url, dir))
+    for u in users.order("id").all()? { print("  {u}") }
+    print(posts.order("id").all()?.len, posts.find(2)?.views, db.query("select * from links", []).is_err())
+    print(migrate.up(db, url, dir), migrate.down(db, url, dir), migrate.down(db, url, dir), migrate.down(db, url, dir))
+    print(db.query("select * from users", []).is_err(), db.query("select * from astra_roles", []))
+    print(migrate.up(db, url, dir))
+
+    // Qo'lda yozilgan SQL va yarmida xato.
+    migrate.make(dir, [], "qolda", true, nobody)?
+    fs.write("{dir}/0003_qolda.json", "\{\"ops\": [\{\"op\": \"sql\", \"table\": \"\", \"up\": \"create table raw(a int)\", \"down\": \"drop table raw\"\}, \{\"op\": \"sql\", \"table\": \"\", \"up\": \"insert into yoq values(1)\", \"down\": \"\"\}]\}")?
+    print(migrate.up(db, url, dir).is_err())
+    let half = db.query("select * from raw", []).is_ok()
+    print(half == (db.kind() == "mysql"))
+    fs.write("{dir}/0003_qolda.json", "\{\"ops\": [\{\"op\": \"sql\", \"table\": \"\", \"up\": \"create table raw(a int)\", \"down\": \"drop table raw\"\}, \{\"op\": \"sql\", \"table\": \"\", \"up\": \"insert into raw values(1)\", \"down\": \"delete from raw\"\}]\}")?
+    print(migrate.up(db, url, dir), db.query("select * from raw", []), migrate.down(db, url, dir), db.query("select * from raw", []).is_err())
+    fs.remove("{dir}/0003_qolda.json")?
+
+    // Hamma jadval o'chadi.
+    print(migrate.make(dir, [], "ochir", false, yes)?.is_some())
+    print(migrate.up(db, url, dir), migrate.down(db, url, dir), db.query("select * from links", []), migrate.up(db, url, dir))
+    let keep: orm.Table[User] = orm.table(db, "users")
+    print(keep.all().is_err())
+    db.close()
+    return ok()
+}
+
+struct Odd { id: int, j: json.Json }
+
+struct NoId { a: int }
+
+fn main() -> Result[void] {
+    let u: Option[User] = none
+    let o: Option[Odd] = none
+    let n: Option[NoId] = none
+    print(model(o, "odd", []), model(n, "no", []), model(u, "astra_x", []), model(u, "a b", []))
+    print(model(u, "users", [migrate.index("yoq")]), model(u, "users", [migrate.refs("email", "x")]), model(u, "users", [migrate.long("name"), migrate.index("name")]), model(u, "users", [migrate.nullify("id", "x")]))
+    let dir = "/tmp/astra-migrate-{os.time()}-{os.clock()}"
+    let r = run(os.env("SQL_URL").or_else("sqlite::memory:"), dir)
+    for f in fs.list(dir)? { fs.remove("{dir}/{f}")? }
+    fs.remove(dir)?
+    return r
+}

@@ -1,0 +1,59 @@
+err(Error(message: "odd.j: bu tip ustun bo'la olmaydi. `json.Json` o'rniga struct yoki `Map` ishlating")) err(Error(message: "no: `id: int` maydoni yoki `migrate.key(...)` qoidasi kerak")) err(Error(message: "astra_x: bunday boshlangan nomlar band")) err(Error(message: "jadval nomi noto'g'ri: a b"))
+err(Error(message: "users: `yoq` ustuni yo'q")) err(Error(message: "users.email: bog'lanish ustuni `int` bo'lishi kerak")) err(Error(message: "users.name: bu turdagi ustunga indeks qo'yib bo'lmaydi")) err(Error(message: "users.id: `nullify` uchun maydon `Option[int]` bo'lishi kerak"))
+true ok(none)
+  users jadvali yaratiladi
+  users(email) indeksi qo'shiladi
+  posts jadvali yaratiladi
+  posts(user_id) indeksi qo'shiladi
+ok(["0001_create_users"]) ok([])
+true
+true
+true
+err(Error(message: "tasdiq kerak: users.name ustunining nomi full_name ga o'zgardimi? Buyruqni terminalda ishga tushiring"))
+err(Error(message: "bekor qilindi: users.name struct'da yo'q, lekin bazada bor"))
+  ? users.name ustunining nomi full_name ga o'zgardimi?
+true ok(none)
+  links jadvali yaratiladi
+  links(post_id) indeksi qo'shiladi
+  links(user_id) indeksi qo'shiladi
+  users.name ustuni full_name deb nomlanadi
+  users.role qo'shiladi
+  users.bio qo'shiladi
+  users.likes qo'shiladi
+  users(role, email) indeksi qo'shiladi
+  posts.user_id -> users bog'lanishi o'chiriladi
+  posts.parent_id qo'shiladi
+  posts.views o'zgaradi
+  posts(parent_id) indeksi qo'shiladi
+  posts(title) indeksi qo'shiladi
+  posts.user_id -> users bog'lanishi qo'shiladi
+  posts.parent_id -> posts bog'lanishi qo'shiladi
+oldin
+  Status(name: "0001_create_users", done: true, broken: false)
+  Status(name: "0002_ikkinchi", done: false, broken: false)
+ok(["0002_ikkinchi"])
+keyin
+  Status(name: "0001_create_users", done: true, broken: false)
+  Status(name: "0002_ikkinchi", done: true, broken: false)
+  User2(id: 1, email: "a@a.uz", full_name: "Ali", role: admin, bio: none, likes: [])
+  User2(id: 2, email: "A@a.uz", full_name: "Katta harf boshqa", role: admin, bio: none, likes: [])
+  1 1 none bir 70000 0
+  2 2 none ikki 1 5
+true
+true
+ok(2) none ok([])
+ok(["0002_ikkinchi"])
+  User(id: 2, email: "A@a.uz", name: "Katta harf boshqa")
+2 some(5) true
+ok(["0002_ikkinchi"]) ok(["0002_ikkinchi"]) ok(["0001_create_users"]) ok([])
+true ok([])
+ok(["0001_create_users", "0002_ikkinchi"])
+true
+true
+ok(["0003_qolda"]) ok([{"a":1}]) ok(["0003_qolda"]) true
+  ? users jadvali ma'lumoti bilan o'chirilsinmi?
+  ? posts jadvali ma'lumoti bilan o'chirilsinmi?
+  ? links jadvali ma'lumoti bilan o'chirilsinmi?
+true
+ok(["0003_ochir"]) ok(["0003_ochir"]) ok([]) ok(["0003_ochir"])
+true

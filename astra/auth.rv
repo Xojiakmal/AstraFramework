@@ -1,0 +1,179 @@
+// Kirish, API tokenlar, parollar va rollar. Jadvallarini `migrate` yaratadi.
+// Parol foydalanuvchi jadvalida emas, alohida turadi: struct JSON'ga yozilganda sizib chiqmaydi.
+import astra/orm
+import crypto
+import sql
+import web
+
+// Shuncha soniya kirmagan sessiya tugaydi, 90 kundan keyin esa har qanday sessiya.
+let _IDLE = 1209600
+let _DAYS = 90
+
+// Yo'q foydalanuvchi uchun ham parol tekshiriladi: javob vaqti login borligini bildirmaydi.
+let _DUMMY = "astra-hech-kimning-paroli"
+
+struct Seen { user_id: int, seen: int }
+
+struct Hash { user_id: int, hash: str }
+
+struct Id { id: int }
+
+struct RoleName { role: str }
+
+struct Token {
+    id: int
+    name: str
+    at: int
+    // 0: muddatsiz.
+    until: int
+}
+
+// `__Host-` cookie'ni faqat shu saytning o'zi HTTPS orqali qo'ya oladi.
+fn _cookie_name(r: web.Req) -> str { return if r.https { "__Host-astra" } else { "astra" } }
+
+fn _session(r: web.Req) -> str {
+    let token = r.cookie(_cookie_name(r)).or_else("")
+    return if token.len == 43 { crypto.sha256(token) } else { "" }
+}
+
+// Sessiya ochadi va cookie'ga yoziladigan kalitni qaytaradi.
+fn open(db: sql.Db, user: int) -> Result[str] {
+    let now = orm.now()
+    db.exec("delete from astra_sessions where user_id = ? and (until <= ? or seen <= ?)", [user, now, now - _IDLE])?
+    let token = crypto.token()
+    db.exec("insert into astra_sessions(token, user_id, seen, until) values(?, ?, ?, ?)", [crypto.sha256(token), user, now, now + _DAYS * 86400])?
+    return ok(token)
+}
+
+// Foydalanuvchini kiritadi: eski sessiya yopiladi, `rep` ga yangisi qo'yiladi. Avval parol tekshirilgan bo'lsin.
+fn login(db: sql.Db, r: web.Req, user: int, inout rep: web.Reply) -> Result[void] {
+    let old = _session(r)
+    if old != "" { db.exec("delete from astra_sessions where token = ?", [old])? }
+    rep.cookie(_cookie_name(r), open(db, user)?, _DAYS)
+    return ok()
+}
+
+fn logout(db: sql.Db, r: web.Req, inout rep: web.Reply) -> Result[void] {
+    let old = _session(r)
+    if old != "" { db.exec("delete from astra_sessions where token = ?", [old])? }
+    rep.cookie(_cookie_name(r), "", 0 - 1)
+    return ok()
+}
+
+// Hamma qurilmadan chiqaradi. API tokenlar qoladi.
+fn logout_all(db: sql.Db, user: int) -> Result[void] {
+    db.exec("delete from astra_sessions where user_id = ?", [user])?
+    return ok()
+}
+
+// Muddati o'tgan sessiya va tokenlarni o'chiradi.
+fn clean(db: sql.Db) -> Result[void] {
+    let now = orm.now()
+    db.exec("delete from astra_sessions where until <= ? or seen <= ?", [now, now - _IDLE])?
+    db.exec("delete from astra_tokens where until > 0 and until <= ?", [now])?
+    return ok()
+}
+
+// So'rov egasining raqami: `Authorization: Bearer ...` yoki sessiya cookie'si bo'yicha. Kirmagan bo'lsa, 401.
+fn user(db: sql.Db, r: web.Req) -> Result[int] {
+    let now = orm.now()
+    match r.header("authorization") {
+        some(h) => {
+            if h.lower().starts_with("bearer ") {
+                let rows: List[Seen] = db.select("select user_id, 0 as seen from astra_tokens where token = ? and (until = 0 or until > ?)", [crypto.sha256(h.slice(7, h.len).trim()), now])?
+                if rows.len == 0 { return web.fail(401, "Token noto'g'ri yoki muddati o'tgan") }
+                return ok(rows[0].user_id)
+            }
+        }
+        none => {}
+    }
+    let token = _session(r)
+    if token == "" { return web.fail(401, "Avval kiring") }
+    let rows: List[Seen] = db.select("select user_id, seen from astra_sessions where token = ? and until > ? and seen > ?", [token, now, now - _IDLE])?
+    if rows.len == 0 { return web.fail(401, "Avval kiring") }
+    // Har so'rovda bazaga yozilmaydi.
+    if now - rows[0].seen > 3600 { db.exec("update astra_sessions set seen = ? where token = ?", [now, token])? }
+    return ok(rows[0].user_id)
+}
+
+// ---- Parol ----
+
+// Parolni qo'yadi yoki almashtiradi. Eski sessiyalar yopiladi.
+fn set_password(db: sql.Db, user: int, password: str) -> Result[void] {
+    if password == "" { return err("parol bo'sh bo'lmasin") }
+    let hash = crypto.hash_password(password)
+    return db.tx(fn(d: sql.Db, h: str) -> Result[void] {
+        d.exec("delete from astra_passwords where user_id = ?", [user])?
+        d.exec("insert into astra_passwords(user_id, hash) values(?, ?)", [user, h])?
+        return logout_all(d, user)
+    }, hash)
+}
+
+fn check_password(db: sql.Db, user: int, password: str) -> Result[bool] {
+    let rows: List[Hash] = db.select("select user_id, hash from astra_passwords where user_id = ?", [user])?
+    if rows.len == 0 {
+        crypto.hash_password(_DUMMY)
+        return ok(false)
+    }
+    return ok(crypto.check_password(password, rows[0].hash))
+}
+
+// `table` dagi `col` ustuni `login` ga teng foydalanuvchini parol bilan tekshiradi, raqamini qaytaradi. Mos kelmasa, 401.
+fn attempt(db: sql.Db, table: str, col: str, login: str, password: str) -> Result[int] {
+    let users: orm.Table[Id] = orm.table(db, table)
+    let id = match users.eq(col, login).first()? {
+        some(u) => u.id
+        none => 0
+    }
+    if check_password(db, id, password)? { return ok(id) }
+    return web.fail(401, "Login yoki parol noto'g'ri")
+}
+
+// ---- API token ----
+
+// Yangi token. Qiymati faqat shu yerda ko'rinadi, bazada uning xeshi turadi. `days` 0 bo'lsa, muddatsiz.
+fn token(db: sql.Db, user: int, name: str, days: int) -> Result[str] {
+    let t = crypto.token()
+    let now = orm.now()
+    db.exec("insert into astra_tokens(token, user_id, name, at, until) values(?, ?, ?, ?, ?)", [crypto.sha256(t), user, name, now, if days == 0 { 0 } else { now + days * 86400 }])?
+    return ok(t)
+}
+
+fn tokens(db: sql.Db, user: int) -> Result[List[Token]] { return db.select("select id, name, at, until from astra_tokens where user_id = ? order by id", [user]) }
+
+// Bekor qilingan bo'lsa, true. Birovning tokeniga tegmaydi.
+fn revoke(db: sql.Db, user: int, id: int) -> Result[bool] { return ok(db.exec("delete from astra_tokens where id = ? and user_id = ?", [id, user])? > 0) }
+
+// ---- Rol ----
+
+fn grant(db: sql.Db, user: int, role: str) -> Result[void] {
+    return db.tx(fn(d: sql.Db, r: str) -> Result[void] {
+        ungrant(d, user, r)?
+        d.exec("insert into astra_roles(user_id, role) values(?, ?)", [user, r])?
+        return ok()
+    }, role)
+}
+
+fn ungrant(db: sql.Db, user: int, role: str) -> Result[void] {
+    db.exec("delete from astra_roles where user_id = ? and role = ?", [user, role])?
+    return ok()
+}
+
+fn has_role(db: sql.Db, user: int, role: str) -> Result[bool] {
+    return ok(db.query("select 1 as n from astra_roles where user_id = ? and role = ?", [user, role])?.len > 0)
+}
+
+fn roles(db: sql.Db, user: int) -> Result[List[str]] {
+    let rows: List[RoleName] = db.select("select role from astra_roles where user_id = ? order by role", [user])?
+    var out: List[str] = []
+    for r in rows { out.push(r.role) }
+    return ok(out)
+}
+
+// Foydalanuvchi o'chirilganda: sessiya, token, parol va rollari ham ketadi.
+fn forget(db: sql.Db, user: int) -> Result[void] {
+    return db.tx(fn(d: sql.Db, u: int) -> Result[void] {
+        for t in ["sessions", "tokens", "passwords", "roles"] { d.exec("delete from astra_{t} where user_id = ?", [u])? }
+        return ok()
+    }, user)
+}

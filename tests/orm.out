@@ -1,0 +1,58 @@
+a@b.uz true
+a b@c.uz false
+a@b false
+@b.uz false
+a@b@c.uz false
+a@.uz false
+a@b..uz false
+a,c@b.uz false
+https://a.uz/x?y true
+http:// false
+javascript:alert(1) false
+HTTP://A true
+https://a b false
+{"t": "To'ldirilishi shart", "n": "Ko'pi bilan 5 ta belgi bo'lsin", "o": "Mumkin bo'lgan qiymatlar: a, b", "q": "To'ldirilishi shart"} err(Error(message: "t: To'ldirilishi shart\nn: Ko'pi bilan 5 ta belgi bo'lsin\no: Mumkin bo'lgan qiymatlar: a, b\nq: To'ldirilishi shart", code: 422)) ok
+{"t": "a b", "n": "c: d"} {} {}
+1970-01-01 00:00:00 payshanba 1-yanvar % true
+2000-02-29 00:00:00 seshanba 29-fevral % true
+2026-12-31 23:59:59 payshanba 31-dekabr % true
+1969-12-31 23:59:59 chorshanba 31-dekabr % true
+2100-03-01 00:00:00 dushanba 1-mart % true
+1-01-01 00:00:00 dushanba 1-yanvar % true
+05 some(1798743600) some(1798798800) some(1709168523)
+none
+none
+none
+none
+none
+none
+none
+none
+User(id: 1, name: "Ali") User(id: 2, name: "Vali")
+1 Birinchi 0 ["a", "b\""] none true
+true
+err(Error(message: "posts: ustun nomi noto'g'ri: a\" ")) err(Error(message: "posts: yoziladigan ma'lumot struct yoki lug'at bo'lishi kerak"))
+ok(250) ok(251)
+err(Error(message: "posts: qatorlarda ustunlar har xil: title"))
+["T249", "T247", "T245"] ["T245", "T243", "T241"] 2
+50 T98 126 2 3 Page(items: [], total: 0, page: 1, pages: 1)
+err(Error(message: "Topilmadi", code: 404)) ok(251) ok(0)
+["T1", "T2", "T3"] ok(1) ok(0)
+O'zgardi some("n") ["a", "b\""] err(Error(message: "Topilmadi", code: 404)) O'zgardi
+ok(1) ok(1) 10
+err(Error(message: "posts: `set` uchun shart kerak. Hammasi uchun: where(\"1 = 1\", [])")) err(Error(message: "posts: `remove` uchun shart kerak. Hammasi uchun: where(\"1 = 1\", [])")) err(Error(message: "posts: `create` shart va tartib bilan ishlamaydi")) err(Error(message: "posts: `remove` tartib va limit bilan ishlamaydi"))
+ok err(Error(message: "Topilmadi", code: 404)) ok(5)
+true true err(Error(message: "posts: ustun nomi noto'g'ri: id; drop"))
+T5 Vali
+T6 Ali
+T7 Vali
+T8 Ali
+1 ["T6", "T8"]
+2 ["T7"]
+77 []
+T5 [Tag(id: 1, name: "raven"), Tag(id: 2, name: "veb")]
+T6 [Tag(id: 2, name: "veb")]
+T7 []
+T8 []
+1 {"id":1,"title":"a","author":{"id":1,"name":"Ali"}}
+err(Error(message: "posts: jadval qatori struct bo'lishi kerak"))

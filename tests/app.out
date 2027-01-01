@@ -1,0 +1,65 @@
+xato: GET /boom: ichki sir
+err(Error(message: "modellar migratsiyalardan farq qiladi, avval `make:migration` ni bajaring"))
++ TMP/m/0001_create_users.json
+  users jadvali yaratiladi
+  users(email) indeksi qo'shiladi
+  posts jadvali yaratiladi
+  posts(user_id) indeksi qo'shiladi
+ok
+O'zgarish yo'q
+ok
++ 0001_create_users
+ok
+Yangi migratsiya yo'q
+ok
+GET    /
+GET    /login
+POST   /login
+POST   /logout
+POST   /users
+GET    /boom
+GET    /api  [kirgan]
+GET    /api/posts  [kirgan]
+POST   /api/posts  [kirgan]  Yangi maqola
+GET    /api/none  [kirgan]
+GET    /api/admin/count  [admin]
+DELETE /api/admin/users/:id  [admin]
+ok
+- 0001_create_users
+ok
+Buyruqlar: serve, migrate, rollback, status, make:migration [nom] [--yes] [--empty], routes
+err(Error(message: "noma'lum buyruq: yoq"))
+{"error":"Ma'lumotlar noto'g'ri to'ldirilgan","fields":{"email":"Email noto'g'ri","password":"Kamida 8 ta belgi bo'lsin","name":"To'ldirilishi shart"}}
+409 {"error":"Bunday yozuv allaqachon bor"}
+400
+303 /login?next=/api/posts%3Fq%3Da%2520b%26page%3D1
+303 /api
+200 cba true
+/
+/
+/
+/
+/ok?a=1
+{"error":"Ma'lumotlar noto'g'ri to'ldirilgan","fields":{"title":"Kamida 3 ta belgi bo'lsin"}}
+3 2 2 birinchi ["a", "b"]
+400 204
+{"n":1} ["admin"]
+{"error":"Bog'langan yozuv yo'q yoki hali ishlatilmoqda"} 404
+204
+200 401
+telefon false true
+401
+303 401 401
+false
++ oqim
+a &lt;b&gt; a
+500 {"error":"Serverda xato yuz berdi"}
+true {"error":"Topilmadi"} 405
++ iz qolmaydi
+- yiqiladi
+    kutilgan: 3
+    olingan:  2
+2 ta o'tdi, 1 ta yiqildi
+err(Error(message: "testlar o'tmadi"))
+true err(Error(message: "GET /x: `web.Reply` qaytaradigan handler uchun `page`, `form` yoki `route` ishlating"))
+err(Error(message: "/a/s: statik fayllar hammaga ochiq, yopiq guruhdan chiqaring"))

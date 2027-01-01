@@ -1,0 +1,112 @@
+import astra/check
+import astra/date
+import astra/orm
+import json
+import os
+import sql
+
+struct Post {
+    id: int
+    title: str
+    user_id: int
+    views: int
+    tags: List[str]
+    note: Option[str]
+    created_at: int
+    updated_at: int
+}
+
+struct User { id: int, name: str }
+
+struct Tag { id: int, name: str }
+
+struct NewPost { title: str, user_id: int, tags: List[str] }
+
+struct Card { id: int, title: str }
+
+fn posts(db: sql.Db) -> orm.Table[Post] { return orm.table(db, "posts") }
+
+fn users(db: sql.Db) -> orm.Table[User] { return orm.table(db, "users") }
+
+fn tags(db: sql.Db) -> orm.Table[Tag] { return orm.table(db, "tags") }
+
+fn titles(xs: List[Post]) -> List[str] {
+    var out: List[str] = []
+    for x in xs { out.push(x.title) }
+    return out
+}
+
+fn run(url: str) -> Result[void] {
+    let db = sql.open(url)?
+    let id = match db.kind() {
+        "postgres" => "bigserial primary key"
+        "mysql" => "bigint auto_increment primary key"
+        _ => "integer primary key"
+    }
+    let js = if db.kind() == "postgres" { "jsonb" } else { "json" }
+    for t in ["post_tags", "posts", "users", "tags"] { db.exec("drop table if exists {t}", [])? }
+    db.exec("create table users(id {id}, name varchar(99) not null)", [])?
+    db.exec("create table tags(id {id}, name varchar(99) not null)", [])?
+    db.exec("create table posts(id {id}, title varchar(99) not null, user_id bigint not null, views bigint not null default 0, tags {js} not null, note text, created_at bigint not null, updated_at bigint not null)", [])?
+    db.exec("create table post_tags(post_id bigint not null, tag_id bigint not null)", [])?
+
+    let ali = users(db).create({"name": "Ali"})?
+    let vali = users(db).create({"name": "Vali"})?
+    print(ali, vali)
+    let p = posts(db).create(NewPost(title: "Birinchi", user_id: ali.id, tags: ["a", "b\""]))?
+    print(p.id, p.title, p.views, p.tags, p.note, p.created_at == p.updated_at and p.created_at > 1700000000)
+    print(posts(db).create({"title": "X", "user_id": 1, "tags": [], "yoq": 1}).is_err())
+    print(posts(db).create({"a\" ": 1}), posts(db).create([1]))
+
+    var many: List[json.Json] = []
+    for i in 0..250 { many.push({"title": "T{i}", "user_id": if i % 2 == 0 { ali.id } else { vali.id }, "tags": [], "views": i}) }
+    print(posts(db).create_all(many), posts(db).count())
+    print(posts(db).create_all([{"title": "a"}, {"tags": []}]))
+
+    let top = posts(db).eq("user_id", vali.id).where("views > ?", [100]).order("-views,id").limit(3)
+    print(titles(top.all()?), titles(top.skip(2).all()?), posts(db).skip(249).all()?.len)
+    let pg = posts(db).eq("user_id", ali.id).page(2, 50)?
+    print(pg.items.len, pg.items[0].title, pg.total, pg.page, pg.pages, posts(db).eq("id", 0).page(9, 10)?)
+    print(posts(db).find(99999), posts(db).eq("note", json.Json.null).count(), posts(db).any("id", []).count())
+    print(titles(posts(db).any("title", ["T1", "T2", "T3"]).order("id").all()?), posts(db).search(["title"], "BIRIN").count(), posts(db).search(["title"], "%").count())
+
+    let u = posts(db).update(p.id, {"title": "O'zgardi", "note": "n"})?
+    print(u.title, u.note, u.tags, posts(db).update(99999, {"title": "x"}), posts(db).update(p.id, {})?.title)
+    print(posts(db).eq("title", "T5").set({"views": 7}), posts(db).eq("title", "T5").increment("views", 3), posts(db).eq("title", "T5").first()?.unwrap().views)
+    print(posts(db).set({"views": 1}), posts(db).remove(), posts(db).order("id").create({}), posts(db).eq("id", 1).limit(1).remove())
+    print(posts(db).delete(p.id), posts(db).delete(p.id), posts(db).where("views < ?", [5]).remove())
+    // Noma'lum ustun satr emas, xato.
+    print(posts(db).eq("yoq", 1).all().is_err(), posts(db).order("yoq").all().is_err(), posts(db).order("id; drop").all())
+
+    let some_posts = posts(db).order("id").limit(4).all()?
+    let by = users(db).load(some_posts, fn(p: Post) -> int { return p.user_id })?
+    for x in some_posts { print(x.title, by[x.user_id].name) }
+    let of = posts(db).where("views < ?", [9]).order("id").load_many([ali, vali, User(id: 77, name: "")], fn(u: User) -> int { return u.id }, "user_id")?
+    for k, v in of { print(k, titles(v)) }
+    let t1 = tags(db).create({"name": "raven"})?
+    let t2 = tags(db).create({"name": "veb"})?
+    for pair in [[some_posts[0].id, t1.id], [some_posts[0].id, t2.id], [some_posts[1].id, t2.id]] { db.exec("insert into post_tags(post_id, tag_id) values(?, ?)", [pair[0], pair[1]])? }
+    let got = tags(db).order("id").load_through(some_posts, fn(p: Post) -> int { return p.id }, "post_tags", "post_id", "tag_id")?
+    for x in some_posts { print(x.title, got[x.id]) }
+    let cards: orm.Table[Card] = orm.table(db, "posts")
+    print(cards.eq("views", 20).all()?.len, orm.with(Card(id: 1, title: "a"), {"author": ali}))
+    let bad: orm.Table[int] = orm.table(db, "posts")
+    print(bad.all())
+    for t in ["post_tags", "posts", "users", "tags"] { db.exec("drop table {t}", [])? }
+    return ok()
+}
+
+fn main() -> Result[void] {
+    for e in ["a@b.uz", "a b@c.uz", "a@b", "@b.uz", "a@b@c.uz", "a@.uz", "a@b..uz", "a,c@b.uz"] { print(e, check.email("e", e).error == "") }
+    for e in ["https://a.uz/x?y", "http://", "javascript:alert(1)", "HTTP://A", "https://a b"] { print(e, check.url("u", e).error == "") }
+    let bad = [check.length("t", "", 1, 5), check.length("t", "ab", 3, 5), check.length("n", "ўққиз!", 1, 5), check.range("r", 5, 1, 5), check.one_of("o", "x", ["a", "b"]), check.required("q", "  ")]
+    print(check.errors(bad), check.all(bad), check.all([bad[3]]))
+    print(check.fields("t: a b\nn: c: d"), check.fields("Topilmadi"), check.fields("Bu xato: x"))
+    for t in [0, 951782400, 1798761599, -1, 4107542400, -62135596800] {
+        let d = date.of(t, 0)
+        print(date.format(t, 0, "%Y-%m-%d %H:%M:%S %A %e-%B %%"), d.time(0) == t)
+    }
+    print(date.format(0, 5, "%H"), date.parse("2027-01-01", 5), date.parse("2027-01-01T10:20", 0), date.parse("2024-02-29 01:02:03", 0))
+    for s in ["2023-02-29", "2027-13-01", "2027-1-1", "salom", "", "2027-01-01 24:00", "2027-01-01 10:00 x", "2027-04-31"] { print(date.parse(s, 0)) }
+    return run(os.env("SQL_URL").or_else("sqlite::memory:"))
+}

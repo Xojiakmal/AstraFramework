@@ -1,0 +1,409 @@
+// Jadval bilan ishlash: `let p = orm.table(db, "posts").find(1)?`. Yashirin so'rov yo'q.
+import json
+import os
+import sql
+import web
+
+// So'rov quruvchi. Har qadam yangi nusxa qaytaradi, bazaga faqat oxirgi amal boradi.
+struct Table[T: Json] {
+    name: str
+    db: sql.Db
+    _cols: str
+    _where: str
+    _params: List[json.Json]
+    _order: str
+    _limit: int
+    _skip: int
+    _wrong: str
+}
+
+struct Page[T] {
+    items: List[T]
+    total: int
+    page: int
+    pages: int
+}
+
+// `T` maydonlari jadval ustunlari. Jadvalning bir qismini oladigan kichik struct ham bo'ladi.
+fn table[T: Json](db: sql.Db, name: str) -> Table[T] {
+    let of: Option[T] = none
+    let cols = json.names(of)
+    var wrong = ""
+    if not _plain(name) { wrong = "jadval nomi noto'g'ri: {name}" } else if cols == "" { wrong = "jadval qatori struct bo'lishi kerak" }
+    return Table(
+        name: name,
+        db: db,
+        _cols: cols,
+        _where: "",
+        _params: [],
+        _order: "",
+        _limit: -1,
+        _skip: 0,
+        _wrong: wrong
+    )
+}
+
+fn now() -> int { return int(os.time()) }
+
+// Nom faqat harf, son va `_` dan: SQL'ga qo'shtirnoq ichida yoziladi.
+fn _plain(name: str) -> bool {
+    for i in 0..name.len {
+        let c = name.byte(i)
+        let good = c >= 97 and c <= 122 or c >= 65 and c <= 90 or c >= 48 and c <= 57 or c == 95
+        if not good { return false }
+    }
+    return name.len > 0 and name.len < 64
+}
+
+// Jadval nomi bilan yoziladi: SQLite yakka noma'lum `"nom"` ni satr deb oladi.
+fn Table[T]._col(self, name: str) -> str { return "\"{self.name}\".\"{name}\"" }
+
+fn Table[T]._bad(self, text: str) -> Table[T] {
+    if self._wrong != "" { return self }
+    var t = self
+    t._wrong = text
+    return t
+}
+
+// ---- Shartlar ----
+
+// SQL shart, qiymatlar `?` orqali: `where("views > ? or pinned", [10])`. Ketma-ket shartlar `and` bilan bog'lanadi.
+fn Table[T].where(self, cond: str, params: List[json.Json]) -> Table[T] {
+    var t = self
+    t._where = if self._where == "" { "({cond})" } else { "{self._where} and ({cond})" }
+    t._params = self._params + params
+    return t
+}
+
+// Ustun qiymatga teng. `null` bo'lsa, `is null`.
+fn Table[T].eq(self, col: str, value: json.Json) -> Table[T] {
+    if not _plain(col) { return self._bad("ustun nomi noto'g'ri: {col}") }
+    if value.is_null() { return self.where("{self._col(col)} is null", []) }
+    return self.where("{self._col(col)} = ?", [value])
+}
+
+// Ustun qiymati ro'yxatda bor. Bo'sh ro'yxatga hech narsa mos kelmaydi.
+fn Table[T].any(self, col: str, values: List[json.Json]) -> Table[T] {
+    if not _plain(col) { return self._bad("ustun nomi noto'g'ri: {col}") }
+    if values.len == 0 { return self.where("1 = 0", []) }
+    // Uzunlik ikkining darajasigacha to'ldiriladi: har xil ro'yxat uchun tayyorlangan so'rovlar soni oz qoladi.
+    var all = values
+    var size = 1
+    while size < values.len { size *= 2 }
+    if size <= 1024 {
+        while all.len < size { all.push(values[values.len - 1]) }
+    }
+    return self.where("{self._col(col)} in (?{", ?".repeat(all.len - 1)})", all)
+}
+
+// Matn qidiruvi, harf kattaligi ahamiyatsiz (SQLite'da faqat lotin harflari uchun).
+fn Table[T].search(self, cols: List[str], text: str) -> Table[T] {
+    if cols.len == 0 { return self._bad("search: ustun berilmagan") }
+    let like = "%{text.replace("!", "!!").replace("%", "!%").replace("_", "!_")}%"
+    var conds: List[str] = []
+    var params: List[json.Json] = []
+    for c in cols {
+        if not _plain(c) { return self._bad("ustun nomi noto'g'ri: {c}") }
+        conds.push("lower({self._col(c)}) like lower(?) escape '!'")
+        params.push(like)
+    }
+    return self.where(conds.join(" or "), params)
+}
+
+// Tartib: `order("title")`, kamayish bo'yicha `order("-id")`, bir nechtasi `order("-pinned,title")`.
+fn Table[T].order(self, by: str) -> Table[T] {
+    var parts: List[str] = []
+    for part in by.split(",") {
+        let p = part.trim()
+        let down = p.starts_with("-")
+        let col = if down { p.slice(1, p.len) } else { p }
+        if not _plain(col) { return self._bad("ustun nomi noto'g'ri: {col}") }
+        parts.push(if down { "{self._col(col)} desc" } else { self._col(col) })
+    }
+    var t = self
+    t._order = parts.join(", ")
+    return t
+}
+
+fn Table[T].limit(self, n: int) -> Table[T] {
+    if n < 0 { return self._bad("limit manfiy: {n}") }
+    var t = self
+    t._limit = n
+    return t
+}
+
+// Boshidagi `n` ta qatorni tashlab o'tadi.
+fn Table[T].skip(self, n: int) -> Table[T] {
+    if n < 0 { return self._bad("skip manfiy: {n}") }
+    var t = self
+    t._skip = n
+    return t
+}
+
+fn Table[T]._good(self) -> Result[void] {
+    if self._wrong != "" { return err("{self.name}: {self._wrong}") }
+    return ok()
+}
+
+fn Table[T]._filter(self) -> str { return if self._where == "" { "" } else { " where {self._where}" } }
+
+// ---- O'qish ----
+
+fn Table[T].all(self) -> Result[List[T]] {
+    self._good()?
+    var q = "select {self._cols} from \"{self.name}\"{self._filter()}"
+    if self._order != "" { q += " order by {self._order}" }
+    if self._limit >= 0 { q += " limit {self._limit}" } else if self._skip > 0 { q += " limit 9223372036854775807" }
+    if self._skip > 0 { q += " offset {self._skip}" }
+    return self.db.select(q, self._params)
+}
+
+fn Table[T].first(self) -> Result[Option[T]] { return ok(self.limit(1).all()?.get(0)) }
+
+// `id` bo'yicha bitta qator. Yo'q bo'lsa, 404.
+fn Table[T].find(self, id: int) -> Result[T] { return web.found(self.eq("id", id).first()?) }
+
+fn Table[T].count(self) -> Result[int] {
+    self._good()?
+    let rows = self.db.query("select count(*) as n from \"{self.name}\"{self._filter()}", self._params)?
+    return ok(rows[0].get("n").as_int().or_else(0))
+}
+
+fn Table[T].exists(self) -> Result[bool] {
+    self._good()?
+    return ok(self.db.query("select 1 as n from \"{self.name}\"{self._filter()} limit 1", self._params)?.len > 0)
+}
+
+// Sahifalab: `number` 1 dan boshlanadi. Tartib berilmagan bo'lsa, `id` bo'yicha.
+fn Table[T].page(self, number: int, size: int) -> Result[Page[T]] {
+    if size < 1 { return err("{self.name}: sahifa hajmi kamida 1 bo'lishi kerak") }
+    let total = self.count()?
+    let pages = max(1, (total + size - 1) / size)
+    let at = min(max(number, 1), pages)
+    let t = if self._order == "" { self.order("id") } else { self }
+    return ok(Page(items: t.skip((at - 1) * size).limit(size).all()?, total: total, page: at, pages: pages))
+}
+
+// ---- Yozish ----
+
+fn Table[T]._data(self, data: json.Json, stamps: List[str]) -> Result[Map[str, json.Json]] {
+    self._good()?
+    match data {
+        map(m) => {
+            var out = m
+            for k in m {
+                if not _plain(k) { return err("{self.name}: ustun nomi noto'g'ri: {k}") }
+            }
+            for s in stamps {
+                if not out.has(s) and self._cols.contains("\"{s}\"") { out[s] = now() }
+            }
+            return ok(out)
+        }
+        _ => { return err("{self.name}: yoziladigan ma'lumot struct yoki lug'at bo'lishi kerak") }
+    }
+}
+
+// Shart yoki tartib berilgan so'rovdan yozib bo'lmaydi: ular jimgina tashlab yuborilmasin.
+fn Table[T]._whole(self, what: str) -> Result[void] {
+    if self._where != "" or self._order != "" or self._limit >= 0 or self._skip > 0 { return err("{self.name}: `{what}` shart va tartib bilan ishlamaydi") }
+    return ok()
+}
+
+// Yangi qator: struct yoki lug'atdan. `created_at` va `updated_at` ustunlari bo'lsa, o'zi to'ldiriladi.
+fn Table[T].create(self, data: json.Json) -> Result[T] {
+    self._whole("create")?
+    let m = self._data(data, ["created_at", "updated_at"])?
+    let mysql = self.db.kind() == "mysql"
+    var q = "insert into \"{self.name}\""
+    if m.len > 0 { q += "(\"{m.keys().join("\", \"")}\") values(?{", ?".repeat(m.len - 1)})" } else { q += if mysql { "() values()" } else { " default values" } }
+    if not mysql {
+        let rows: List[T] = self.db.select("{q} returning {self._cols}", m.values())?
+        return ok(rows[0])
+    }
+    // MySQL'da `returning` yo'q.
+    let id = self.db.insert(q, m.values())?
+    return self.find(m.get_or("id", json.Json.null).as_int().or_else(id))
+}
+
+// Ko'p qatorni bitta tranzaksiyada qo'shadi va sonini qaytaradi. Hamma qatorda kalitlar bir xil bo'lishi kerak.
+fn Table[T].create_all(self, rows: List[json.Json]) -> Result[int] {
+    self._whole("create_all")?
+    if rows.len == 0 { return ok(0) }
+    var all: List[List[json.Json]] = []
+    let keys = self._data(rows[0], ["created_at", "updated_at"])?.keys()
+    if keys.len == 0 { return err("{self.name}: bo'sh qator") }
+    for r in rows {
+        let m = self._data(r, ["created_at", "updated_at"])?
+        if m.len != keys.len { return err("{self.name}: qatorlarda ustunlar har xil") }
+        var line: List[json.Json] = []
+        for k in keys {
+            match m.get(k) {
+                some(v) => line.push(v)
+                none => return err("{self.name}: qatorlarda ustunlar har xil: {k}")
+            }
+        }
+        all.push(line)
+    }
+    let head = "insert into \"{self.name}\"(\"{keys.join("\", \"")}\") values"
+    return self.db.tx(fn(db: sql.Db, all: List[List[json.Json]]) -> Result[int] {
+        let one = "(?{", ?".repeat(keys.len - 1)})"
+        // Eski SQLite bitta so'rovda 999 ta qiymat oladi.
+        let step = max(1, 900 / keys.len)
+        var at = 0
+        while at < all.len {
+            let end = min(at + step, all.len)
+            var params: List[json.Json] = []
+            for i in at..end { params = params + all[i] }
+            db.exec("{head} {one}{", {one}".repeat(end - at - 1)}", params)?
+            at = end
+        }
+        return ok(all.len)
+    }, all)
+}
+
+fn _pairs(m: Map[str, json.Json]) -> str {
+    var parts: List[str] = []
+    for k in m { parts.push("\"{k}\" = ?") }
+    return parts.join(", ")
+}
+
+// Faqat berilgan ustunlarni o'zgartiradi va yangi qatorni qaytaradi. Yo'q bo'lsa, 404.
+fn Table[T].update(self, id: int, data: json.Json) -> Result[T] {
+    self._whole("update")?
+    let m = self._data(data, [])?
+    if m.len == 0 { return self.find(id) }
+    let all = self._data(data, ["updated_at"])?
+    let q = "update \"{self.name}\" set {_pairs(all)} where \"id\" = ?"
+    let params = all.values() + [json.Json.int(id)]
+    if self.db.kind() != "mysql" {
+        let rows: List[T] = self.db.select("{q} returning {self._cols}", params)?
+        return web.found(rows.get(0))
+    }
+    if self.db.exec(q, params)? == 0 { return web.fail(404, "Topilmadi") }
+    return self.find(all.get_or("id", json.Json.null).as_int().or_else(id))
+}
+
+fn Table[T].delete(self, id: int) -> Result[void] {
+    self._whole("delete")?
+    self._good()?
+    if self.db.exec("delete from \"{self.name}\" where \"id\" = ?", [id])? == 0 { return web.fail(404, "Topilmadi") }
+    return ok()
+}
+
+// Shartli ommaviy yozish. Shartsiz chaqirilsa, xato: butun jadval tasodifan o'zgarmasin.
+fn Table[T]._narrow(self, what: str) -> Result[void] {
+    self._good()?
+    if self._where == "" { return err("{self.name}: `{what}` uchun shart kerak. Hammasi uchun: where(\"1 = 1\", [])") }
+    if self._order != "" or self._limit >= 0 or self._skip > 0 { return err("{self.name}: `{what}` tartib va limit bilan ishlamaydi") }
+    return ok()
+}
+
+// Shartga mos hamma qatorni o'zgartiradi, sonini qaytaradi: `users.eq("role", "old").set({"role": "new"})`.
+fn Table[T].set(self, data: json.Json) -> Result[int] {
+    self._narrow("set")?
+    if self._data(data, [])?.len == 0 { return err("{self.name}: yoziladigan ustun yo'q") }
+    let m = self._data(data, ["updated_at"])?
+    return self.db.exec("update \"{self.name}\" set {_pairs(m)}{self._filter()}", m.values() + self._params)
+}
+
+// Ustunga bazaning o'zida qo'shadi: parallel so'rovlarda ham hisob yo'qolmaydi.
+fn Table[T].increment(self, col: str, by: int) -> Result[int] {
+    self._narrow("increment")?
+    if not _plain(col) { return err("{self.name}: ustun nomi noto'g'ri: {col}") }
+    return self.db.exec("update \"{self.name}\" set \"{col}\" = \"{col}\" + ?{self._filter()}", [json.Json.int(by)] + self._params)
+}
+
+// Shartga mos hamma qatorni o'chiradi, sonini qaytaradi.
+fn Table[T].remove(self) -> Result[int] {
+    self._narrow("remove")?
+    return self.db.exec("delete from \"{self.name}\"{self._filter()}", self._params)
+}
+
+// ---- Bog'lanishlar: har biri bitta so'rov, qatorlar soni qancha bo'lsa ham ----
+
+fn _ids[O](rows: List[O], key: fn(O) -> int) -> List[json.Json] {
+    var seen: Map[int, bool] = {}
+    var out: List[json.Json] = []
+    for r in rows {
+        let id = key(r)
+        if not seen.has(id) {
+            seen[id] = true
+            out.push(id)
+        }
+    }
+    return out
+}
+
+fn _field[T: Json](row: T, name: str) -> int {
+    let j: json.Json = row
+    return j.get(name).as_int().or_else(0)
+}
+
+let _CHUNK = 500
+
+// Tegishli yozuvlar `id` bo'yicha: `let by = users(db).load(posts, fn(p: Post) -> int { return p.user_id })?`.
+fn Table[T].load[O](self, rows: List[O], key: fn(O) -> int) -> Result[Map[int, T]] {
+    var out: Map[int, T] = {}
+    for part in _parts(_ids(rows, key)) {
+        for x in self.any("id", part).all()? { out[_field(x, "id")] = x }
+    }
+    return ok(out)
+}
+
+// Har bir egaga tegishli ro'yxat: `comments(db).load_many(posts, fn(p: Post) -> int { return p.id }, "post_id")?`.
+// Hech narsasi yo'q ega ham bo'sh ro'yxat bilan keladi.
+fn Table[T].load_many[O](self, rows: List[O], key: fn(O) -> int, col: str) -> Result[Map[int, List[T]]] {
+    if not self._cols.contains("\"{col}\"") { return err("{self.name}: struct'da `{col}` maydoni yo'q") }
+    var out: Map[int, List[T]] = {}
+    for r in rows { out[key(r)] = [] }
+    for part in _parts(_ids(rows, key)) {
+        for x in self.any(col, part).all()? { out[_field(x, col)].push(x) }
+    }
+    return ok(out)
+}
+
+struct Pair { a: int, b: int }
+
+// Ko'pga-ko'p bog'lanish oraliq jadval orqali:
+// `tags(db).load_through(posts, fn(p: Post) -> int { return p.id }, "post_tags", "post_id", "tag_id")?`.
+fn Table[T].load_through[O](self, rows: List[O], key: fn(O) -> int, pivot: str, from: str, to: str) -> Result[Map[int, List[T]]] {
+    for n in [pivot, from, to] {
+        if not _plain(n) { return err("{self.name}: nom noto'g'ri: {n}") }
+    }
+    var out: Map[int, List[T]] = {}
+    for r in rows { out[key(r)] = [] }
+    var pairs: List[Pair] = []
+    for part in _parts(_ids(rows, key)) {
+        let marks = "?{", ?".repeat(part.len - 1)}"
+        let got: List[Pair] = self.db.select("select \"{from}\" as a, \"{to}\" as b from \"{pivot}\" where \"{from}\" in ({marks})", part)?
+        pairs = pairs + got
+    }
+    var owners: Map[int, List[int]] = {}
+    for p in pairs {
+        if not owners.has(p.b) { owners[p.b] = [] }
+        owners[p.b].push(p.a)
+    }
+    for part in _parts(_ids(pairs, fn(p: Pair) -> int { return p.b })) {
+        for x in self.any("id", part).all()? {
+            for id in owners[_field(x, "id")] { out[id].push(x) }
+        }
+    }
+    return ok(out)
+}
+
+fn _parts(ids: List[json.Json]) -> List[List[json.Json]] {
+    var out: List[List[json.Json]] = []
+    var at = 0
+    while at < ids.len {
+        out.push(ids.slice(at, min(at + _CHUNK, ids.len)))
+        at += _CHUNK
+    }
+    return out
+}
+
+// Ikki obyektni birlashtiradi: `orm.with(post, {"author": user})`. Bir xil kalitda ikkinchisi qoladi.
+fn with(data: json.Json, extra: json.Json) -> json.Json {
+    var out = data.as_map().or_else({})
+    for k, v in extra.as_map().or_else({}) { out[k] = v }
+    return json.Json.map(out)
+}

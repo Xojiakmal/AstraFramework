@@ -1,0 +1,228 @@
+import astra/app
+import astra/auth
+import astra/check
+import astra/migrate
+import astra/orm
+import astra/test
+import crypto
+import fs
+import json
+import os
+import sql
+import web
+
+struct User { id: int, email: str, name: str }
+
+struct Post {
+    id: int
+    user_id: int
+    title: str
+    tags: List[str]
+    created_at: int
+}
+
+struct NewPost { title: str, tags: List[str] }
+
+struct SignUp { email: str, name: str, password: str }
+
+struct Login { email: str, password: str }
+
+struct Search { q: str, page: int }
+
+struct Count { n: int }
+
+fn users(db: sql.Db) -> orm.Table[User] { return orm.table(db, "users") }
+
+fn posts(db: sql.Db) -> orm.Table[Post] { return orm.table(db, "posts") }
+
+fn sign_up(c: app.Ctx, f: SignUp) -> Result[User] {
+    check.all([check.email("email", f.email), check.length("password", f.password, 8, 200), check.required("name", f.name)])?
+    return c.db.tx(fn(db: sql.Db, f: SignUp) -> Result[User] {
+        let u = users(db).create({"email": f.email, "name": f.name})?
+        auth.set_password(db, u.id, f.password)?
+        return ok(u)
+    }, f)
+}
+
+fn login(c: app.Ctx, f: Login) -> Result[web.Reply] {
+    let id = c.attempt("users", "email", f.email, f.password)?
+    var rep = web.redirect(c.next("/"))?
+    c.login(id, &rep)?
+    return ok(rep)
+}
+
+fn logout(c: app.Ctx) -> Result[web.Reply] {
+    var rep = web.redirect("/")?
+    c.logout(&rep)?
+    return ok(rep)
+}
+
+fn find(c: app.Ctx, s: Search) -> Result[orm.Page[Post]] { return posts(c.db).search(["title"], s.q).order("id").page(s.page, 2) }
+
+fn create(c: app.Ctx, n: NewPost) -> Result[Post] {
+    check.all([check.length("title", n.title, 3, 20)])?
+    return posts(c.db).create({"user_id": c.user()?, "title": n.title, "tags": n.tags})
+}
+
+fn drop_user(c: app.Ctx) -> Result[void] { return users(c.db).delete(c.req.int("id")?) }
+
+fn admin(g: app.App) -> Result[app.App] {
+    var a = g
+    a.need("admin")
+    a.get("/count", fn(c: app.Ctx) -> Result[Count] { return ok(Count(n: users(c.db).count()?)) })
+    a.delete("/users/:id", drop_user)
+    return ok(a)
+}
+
+fn mark(name: str) -> fn(app.Ctx, fn(app.Ctx) -> Result[web.Reply]) -> Result[web.Reply] {
+    return fn(c: app.Ctx, next: fn(app.Ctx) -> Result[web.Reply]) -> Result[web.Reply] {
+        var x = c
+        x.vars["path"] = "{c.vars.get_or("path", "").as_str().or_else("")}{name}"
+        var rep = next(x)?
+        rep.headers["X-Path"] = "{rep.headers.get_or("X-Path", "")}{name}"
+        return ok(rep)
+    }
+}
+
+fn api(g: app.App) -> Result[app.App] {
+    var a = g
+    a.need_user()
+    a.use(mark("b"))
+    a.use(mark("c"))
+    a.get("/", fn(c: app.Ctx) -> Result[json.Json] { return ok({"user": c.user()?, "path": c.vars["path"]}) })
+    a.get_with("/posts", find)
+    a.post("/posts", create)
+    a.doc("Yangi maqola", 201)
+    a.get("/none", fn(c: app.Ctx) -> Result[Option[Post]] { return ok(none) })
+    a.group("/admin", admin)?
+    return ok(a)
+}
+
+fn build(x: app.App) -> Result[app.App] {
+    var a = x
+    a.login = "/login"
+    a.model(users(a.db), [migrate.unique("email")])
+    a.model(posts(a.db), [migrate.refs("user_id", "users")])
+    a.use(mark("a"))
+    a.page("/", fn(c: app.Ctx) -> Result[web.Reply] { return c.page("home.html", {"title": "<b>"}) })
+    a.page("/login", fn(c: app.Ctx) -> Result[web.Reply] { return web.text(200, c.next("/")) })
+    a.form("/login", login)
+    a.route("POST", "/logout", logout)
+    a.post("/users", sign_up)
+    a.page("/boom", fn(c: app.Ctx) -> Result[web.Reply] { return err("ichki sir") })
+    a.group("/api", api)?
+    return ok(a)
+}
+
+fn flow(t: test.Client) -> Result[void] {
+    let bad = t.post("/users", {"email": "x", "name": "", "password": "1"})?
+    test.status(bad, 422)?
+    print(bad.body)
+    let made = t.post("/users", {"email": "a@a.uz", "name": "Ali", "password": "maxfiy-parol"})?
+    test.status(made, 200)?
+    test.that(not made.body.contains("maxfiy"), "parol chiqib ketdi")?
+    let twice = t.post("/users", {"email": "a@a.uz", "name": "Ali", "password": "maxfiy-parol"})?
+    print(twice.status, twice.body)
+    print(t.post("/users", "salom")?.status)
+
+    test.status(t.form("/login", {"email": "a@a.uz", "password": "xato"})?, 401)?
+    test.status(t.form("/login", {"email": "yoq@a.uz", "password": "xato"})?, 401)?
+    let guest = t.page("/api/posts?q=a%20b&page=1")?
+    print(guest.status, guest.headers["location"])
+    test.status(t.get("/api/posts?q=&page=1")?, 401)?
+    let inside = t.form("/login?next=%2Fapi", {"email": "a@a.uz", "password": "maxfiy-parol"})?
+    print(inside.status, inside.headers["location"])
+    let u = t.keep(inside)
+    let me = u.get("/api")?
+    print(me.status, me.headers["x-path"], me.body.contains("\"path\":\"abc\""))
+    for next in ["//yomon.uz", "/\\yomon.uz", "https://yomon.uz", "/%09/yomon.uz", "/ok?a=1"] { print(t.get("/login?next={next}")?.body) }
+
+    for title in ["birinchi", "ikkinchi", "uchinchi"] { test.status(u.post("/api/posts", {"title": title, "tags": ["a", "b"]})?, 201)? }
+    print(u.post("/api/posts", {"title": "x", "tags": json.Json.list([])})?.body)
+    let page: orm.Page[Post] = u.get("/api/posts?q=nchi&page=1")?.data()?.to()?
+    print(page.total, page.pages, page.items.len, page.items[0].title, page.items[0].tags)
+    print(u.get("/api/posts?q=a&page=bir")?.status, u.get("/api/none")?.status)
+
+    let id = page.items[0].user_id
+    test.status(u.get("/api/admin/count")?, 403)?
+    auth.grant(t.db, id, "admin")?
+    auth.grant(t.db, id, "admin")?
+    print(u.get("/api/admin/count")?.body, auth.roles(t.db, id)?)
+    print(u.delete("/api/admin/users/{id}")?.body, u.delete("/api/admin/users/x")?.status)
+    let other = users(t.db).create({"email": "b@a.uz", "name": "B"})?
+    print(u.delete("/api/admin/users/{other.id}")?.status)
+
+    let key = auth.token(t.db, id, "telefon", 0)?
+    print(t.request("GET", "/api", {"Authorization": "Bearer {key}"}, "")?.status, t.request("GET", "/api", {"Authorization": "Bearer x"}, "")?.status)
+    let all = auth.tokens(t.db, id)?
+    print(all[0].name, auth.revoke(t.db, id + 1, all[0].id)?, auth.revoke(t.db, id, all[0].id)?)
+    print(t.request("GET", "/api", {"Authorization": "Bearer {key}"}, "")?.status)
+
+    let gone = u.request("POST", "/logout", {}, "")?
+    print(gone.status, u.get("/api")?.status, u.keep(gone).get("/api")?.status)
+    let again = t.as_user(id)?
+    test.status(again.get("/api")?, 200)?
+    auth.set_password(t.db, id, "yangi-parol")?
+    test.status(again.get("/api")?, 401)?
+    auth.forget(t.db, id)?
+    print(auth.check_password(t.db, id, "yangi-parol")?)
+    return ok()
+}
+
+fn empty(t: test.Client) -> Result[void] {
+    test.equal(users(t.db).count()?, 0)?
+    let home = t.page("/")?
+    print(home.headers["x-path"], home.body)
+    let boom = t.get("/boom")?
+    print(boom.status, boom.body)
+    print(t.page("/yoq")?.body.contains("<h1>404"), t.get("/yoq")?.body, t.request("PUT", "/users", {}, "")?.status)
+    return ok()
+}
+
+fn fails(t: test.Client) -> Result[void] { return test.equal(1 + 1, 3) }
+
+// Oldingi sinovdan qolgan jadvallar.
+fn reset(url: str) -> Result[void] {
+    let db = sql.open(url)?
+    for t in ["links", "posts", "users", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles"] { db.exec("drop table if exists {t}", [])? }
+    db.close()
+    return ok()
+}
+
+fn main() -> Result[void] {
+    match os.env("TEST_DATABASE_URL") {
+        some(url) => reset(url)?
+        none => {}
+    }
+    let dir = "/tmp/astra-app-{crypto.token()}"
+    fs.mkdir("{dir}/views")?
+    fs.write("{dir}/views/home.html", "\{\{ title \}\} \{\{ path \}\}")?
+    let site = fn(x: app.App) -> Result[app.App] {
+        var a = build(x)?
+        a.views = "{dir}/views"
+        a.migrations = "{dir}/m"
+        return ok(a)
+    }
+    print(test.run(site, [test.case("bo'sh", empty)]))
+    let a = site(app.open("sqlite::memory:")?)?
+    for c in ["make:migration", "make:migration", "migrate", "migrate", "routes", "rollback", "yoq"] { print(a.call(c, [])) }
+    print(test.run(site, [test.case("oqim", flow), test.case("iz qolmaydi", empty), test.case("yiqiladi", fails)]))
+
+    // Xato yozilgan ilovalar yoqilmaydi.
+    var b = app.open("sqlite::memory:")?
+    b.get("/x", fn(c: app.Ctx) -> Result[web.Reply] { return web.text(200, "") })
+    print(b.mount().is_err(), b.call("routes", []))
+    var c = app.open("sqlite::memory:")?
+    c.group("/a", fn(g: app.App) -> Result[app.App] {
+        var x = g
+        x.need_user()
+        x.static("/s", "/tmp")
+        return ok(x)
+    })?
+    print(c.call("routes", []))
+    for f in ["m", "views"] {
+        for x in fs.list("{dir}/{f}")? { fs.remove("{dir}/{f}/{x}")? }
+        fs.remove("{dir}/{f}")?
+    }
+    return fs.remove(dir)
+}

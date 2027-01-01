@@ -1,0 +1,96 @@
+// Ma'lumotni tekshirish: hamma xato birdan, maydon nomi bilan.
+// `check.all([check.length("title", p.title, 3, 200), check.email("email", p.email)])?`
+import web
+
+// Bitta tekshiruv natijasi. `error` bo'sh bo'lsa, hammasi joyida.
+struct Check { field: str, error: str }
+
+// O'zingizning shartingiz: `check.that("end", p.end > p.start, "Tugashi boshlanishidan keyin bo'lsin")`.
+fn that(field: str, good: bool, error: str) -> Check { return Check(field: field, error: if good { "" } else { error }) }
+
+// Bo'sh joydan boshqa narsa yozilgan.
+fn required(field: str, text: str) -> Check { return that(field, text.trim() != "", "To'ldirilishi shart") }
+
+// Belgilar soni `least` dan `most` gacha.
+fn length(field: str, text: str, least: int, most: int) -> Check {
+    let n = _count(text)
+    if n < least { return that(field, false, if n == 0 { "To'ldirilishi shart" } else { "Kamida {least} ta belgi bo'lsin" }) }
+    return that(field, n <= most, "Ko'pi bilan {most} ta belgi bo'lsin")
+}
+
+// UTF-8 belgilar: davom baytlari sanalmaydi.
+fn _count(text: str) -> int {
+    var n = 0
+    for i in 0..text.len {
+        let b = text.byte(i)
+        if b < 128 or b >= 192 { n += 1 }
+    }
+    return n
+}
+
+fn range(field: str, n: int, least: int, most: int) -> Check { return that(field, n >= least and n <= most, "{least} dan {most} gacha bo'lsin") }
+
+fn one_of(field: str, text: str, allowed: List[str]) -> Check { return that(field, allowed.contains(text), "Mumkin bo'lgan qiymatlar: {allowed.join(", ")}") }
+
+// Ko'rinishi email'ga o'xshaydi. Haqiqiyligini faqat xat yuborib bilish mumkin.
+fn email(field: str, text: str) -> Check {
+    let parts = text.split("@")
+    var good = text.len <= 254 and parts.len == 2
+    for i in 0..text.len {
+        let b = text.byte(i)
+        // Boshqaruv belgilari, bo'sh joy va xat sarlavhasini buzadiganlar: " ( ) , : ; < > [ \ ]
+        if b <= 32 or b == 127 or b == 34 or b == 40 or b == 41 or b == 44 or b == 58 or b == 59 or b == 60 or b == 62 or b >= 91 and b <= 93 { good = false }
+    }
+    if good {
+        let host = parts[1]
+        good = parts[0] != "" and parts[0].len <= 64 and host.contains(".") and not host.contains("..")
+        if host.starts_with(".") or host.ends_with(".") or host.starts_with("-") { good = false }
+    }
+    return that(field, good, "Email noto'g'ri")
+}
+
+// `http://` yoki `https://` manzil.
+fn url(field: str, text: str) -> Check {
+    let low = text.lower()
+    var good = text.len <= 2000
+    for i in 0..text.len {
+        if text.byte(i) <= 32 or text.byte(i) == 127 { good = false }
+    }
+    let rest = if low.starts_with("https://") { low.slice(8, low.len) } else if low.starts_with("http://") { low.slice(7, low.len) } else { "" }
+    let host = rest.split("/")[0].split("?")[0].split("#")[0]
+    return that(field, good and host != "", "Manzil noto'g'ri")
+}
+
+// Xatolar maydon bo'yicha, bo'sh bo'lsa hammasi joyida: formani xatolari bilan qayta ko'rsatish uchun.
+fn errors(checks: List[Check]) -> Map[str, str] {
+    var out: Map[str, str] = {}
+    for c in checks {
+        if c.error != "" and not out.has(c.field) { out[c.field] = c.error }
+    }
+    return out
+}
+
+// Bitta xato ham bo'lsa, 422: mijoz `{"error": ..., "fields": {"title": ...}}` oladi.
+fn all(checks: List[Check]) -> Result[void] {
+    let bad = errors(checks)
+    if bad.len == 0 { return ok() }
+    var lines: List[str] = []
+    for k, v in bad { lines.push("{k}: {v.replace("\n", " ")}") }
+    return web.fail(422, lines.join("\n"))
+}
+
+// `all` xatosining matnini maydonlarga ajratadi. Boshqa matnda bo'sh.
+fn fields(text: str) -> Map[str, str] {
+    var out: Map[str, str] = {}
+    for line in text.split("\n") {
+        match line.find(": ") {
+            some(at) => {
+                let k = line.slice(0, at)
+                if k == "" or k.contains(" ") { return {} }
+                out[k] = line.slice(at + 2, line.len)
+            }
+            none => return {}
+        }
+    }
+    return out
+}

@@ -1,0 +1,145 @@
+// Ilova testlari: so'rovlar tarmoqsiz yuboriladi, har testning yozuvlari bazadan o'chib ketadi.
+import astra/app
+import astra/auth
+import astra/migrate
+import http
+import json
+import os
+import sql
+import web
+
+struct Case {
+    name: str
+    _run: fn(Client) -> Result[void]
+}
+
+fn case(name: str, f: fn(Client) -> Result[void]) -> Case { return Case(name: name, _run: f) }
+
+// So'rov yuboruvchi. Nusxasi alohida mijoz: `t.as_user(1)` asl `t` ni o'zgartirmaydi.
+struct Client {
+    db: sql.Db
+    headers: Map[str, str]
+    _cookies: Map[str, str]
+    _web: web.App[app.State]
+}
+
+let _PASSED = -7919
+
+// Hamma testni bajaradi, bittasi ham o'tmasa xato qaytaradi.
+// Baza: TEST_DATABASE_URL yoki xotiradagi SQLite. Migratsiyalar shu yerda qo'llanadi.
+// Argument berilsa, faqat nomida shu so'z borlari ishlaydi.
+fn run(build: fn(app.App) -> Result[app.App], cases: List[Case]) -> Result[void] {
+    let url = os.env("TEST_DATABASE_URL").or_else("sqlite::memory:")
+    var start = app.open(url)?
+    if not url.contains(":memory:") and start.env("DATABASE_URL").or_else("") == url { return err("TEST_DATABASE_URL asosiy baza bilan bir xil") }
+    start.log = false
+    start.limits = false
+    let a = build(start)?
+    let w = a.mount()?
+    if migrate.drift(a.migrations, a.models()) { return err("modellar migratsiyalardan farq qiladi, avval `make:migration` ni bajaring") }
+    migrate.up(a.db, a.url, a.migrations)?
+    let only = args().get(0).or_else("")
+    var good = 0
+    var bad = 0
+    for c in cases {
+        if not c.name.contains(only) { continue }
+        let t = Client(db: a.db, headers: {}, _cookies: {}, _web: w)
+        let f = c._run
+        // Test tranzaksiya ichida ishlaydi va har doim bekor qilinadi.
+        let r: Result[int] = a.db.tx(fn(d: sql.Db, x: Client) -> Result[int] {
+            f(x)?
+            return err(Error(message: "", code: _PASSED))
+        }, t)
+        match r {
+            ok(_) => {}
+            err(e) => {
+                if e.code == _PASSED {
+                    good += 1
+                    print("+ {c.name}")
+                } else {
+                    bad += 1
+                    print("- {c.name}\n    {e.message.replace("\n", "\n    ")}")
+                }
+            }
+        }
+    }
+    print("{good} ta o'tdi, {bad} ta yiqildi")
+    a.db.close()
+    if bad > 0 { return err("testlar o'tmadi") }
+    return ok()
+}
+
+// ---- So'rovlar ----
+
+fn Client.request(self, method: str, url: str, headers: Map[str, str], body: str) -> Result[http.Response] {
+    var all = self.headers
+    for k, v in headers { all[k] = v }
+    var cookies: List[str] = []
+    for k, v in self._cookies { cookies.push("{k}={v}") }
+    if cookies.len > 0 { all["Cookie"] = cookies.join("; ") }
+    // Savepoint: PostgreSQL'da so'rov ichidagi baza xatosi testning qolgan qismini buzmaydi.
+    let out: Channel[Result[http.Response]] = channel(1)
+    let w = self._web
+    let _ = self.db.tx(fn(d: sql.Db, h: Map[str, str]) -> Result[void] {
+        out.send(w.call(method, url, h, body))
+        return ok()
+    }, all)
+    match out.recv() {
+        some(r) => return r
+        none => return err("so'rov bajarilmadi")
+    }
+}
+
+fn Client._json(self, method: str, url: str, data: json.Json) -> Result[http.Response] { return self.request(method, url, {"Content-Type": "application/json"}, json.encode(data)) }
+
+fn Client.get(self, url: str) -> Result[http.Response] { return self.request("GET", url, {}, "") }
+
+fn Client.delete(self, url: str) -> Result[http.Response] { return self.request("DELETE", url, {}, "") }
+
+fn Client.post(self, url: str, data: json.Json) -> Result[http.Response] { return self._json("POST", url, data) }
+
+fn Client.put(self, url: str, data: json.Json) -> Result[http.Response] { return self._json("PUT", url, data) }
+
+fn Client.patch(self, url: str, data: json.Json) -> Result[http.Response] { return self._json("PATCH", url, data) }
+
+// Brauzer kabi: sahifa so'raydi.
+fn Client.page(self, url: str) -> Result[http.Response] { return self.request("GET", url, {"Accept": "text/html"}, "") }
+
+fn Client.form(self, url: str, data: Map[str, str]) -> Result[http.Response] {
+    var parts: List[str] = []
+    for k, v in data { parts.push("{app.escape(k)}={app.escape(v)}") }
+    return self.request("POST", url, {"Accept": "text/html", "Content-Type": "application/x-www-form-urlencoded"}, parts.join("&"))
+}
+
+// Javob qo'ygan cookie'lar bilan keyingi so'rovlar: `let t = t.keep(res)`.
+fn Client.keep(self, res: http.Response) -> Client {
+    var t = self
+    for line in res.headers.get_or("set-cookie", "").split("\n") {
+        let pair = line.split(";")[0]
+        match pair.find("=") {
+            some(at) => {
+                if line.contains("Max-Age=0") { t._cookies.remove(pair.slice(0, at)) } else { t._cookies[pair.slice(0, at)] = pair.slice(at + 1, pair.len) }
+            }
+            none => {}
+        }
+    }
+    return t
+}
+
+// Shu foydalanuvchi bo'lib kirgan mijoz.
+fn Client.as_user(self, id: int) -> Result[Client] {
+    var t = self
+    t._cookies["astra"] = auth.open(self.db, id)?
+    return ok(t)
+}
+
+// ---- Tekshiruvlar ----
+
+fn that(good: bool, text: str) -> Result[void] { return if good { ok() } else { err(text) } }
+
+fn equal[T: Eq](got: T, want: T) -> Result[void] { return that(got == want, "kutilgan: {want}\nolingan:  {got}") }
+
+fn status(res: http.Response, want: int) -> Result[void] { return that(res.status == want, "kutilgan kod: {want}, olingan: {res.status}\n{res.body.slice(0, min(res.body.len, 500))}") }
+
+// Javob tanasida matn bor.
+fn has(res: http.Response, text: str) -> Result[void] { return that(res.body.contains(text), "javobda `{text}` yo'q\n{res.body.slice(0, min(res.body.len, 500))}") }

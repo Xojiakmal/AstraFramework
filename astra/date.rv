@@ -1,0 +1,124 @@
+// Sana va vaqt. Bazada vaqt doim Unix soniyasi (UTC), sana faqat ko'rsatish uchun yasaladi.
+import os
+
+struct Date {
+    year: int
+    month: int
+    day: int
+    hour: int
+    minute: int
+    second: int
+    // 0 yakshanba, 1 dushanba ... 6 shanba.
+    weekday: int
+}
+
+fn now() -> int { return int(os.time()) }
+
+fn _floor(a: int, b: int) -> int { return if a >= 0 { a / b } else { (a - b + 1) / b } }
+
+// Unix soniyasidan sana. `zone`: UTC'dan farq, soatda (Toshkent 5).
+fn of(time: int, zone: int) -> Date {
+    let t = time + zone * 3600
+    let days = _floor(t, 86400)
+    let rest = t - days * 86400
+    // 0000-03-01 dan sanaladi: kabisa kuni yil oxirida bo'ladi (Howard Hinnant usuli).
+    let z = days + 719468
+    let era = _floor(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    return Date(
+        year: yoe + era * 400 + (if month <= 2 { 1 } else { 0 }),
+        month: month,
+        day: doy - (153 * mp + 2) / 5 + 1,
+        hour: rest / 3600,
+        minute: rest / 60 % 60,
+        second: rest % 60,
+        weekday: ((days + 4) % 7 + 7) % 7
+    )
+}
+
+// Sanadan Unix soniyasi.
+fn Date.time(self, zone: int) -> int {
+    let y = if self.month <= 2 { self.year - 1 } else { self.year }
+    let era = _floor(y, 400)
+    let yoe = y - era * 400
+    let mp = if self.month > 2 { self.month - 3 } else { self.month + 9 }
+    let doy = (153 * mp + 2) / 5 + self.day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return (era * 146097 + doe - 719468) * 86400 + self.hour * 3600 + self.minute * 60 + self.second - zone * 3600
+}
+
+fn _two(n: int) -> str { return if n < 10 { "0{n}" } else { str(n) } }
+
+let _MONTHS = "yanvar fevral mart aprel may iyun iyul avgust sentabr oktabr noyabr dekabr"
+let _DAYS = "yakshanba dushanba seshanba chorshanba payshanba juma shanba"
+
+// `%Y-%m-%d %H:%M:%S`. Yana `%B` oy nomi, `%A` hafta kuni, `%e` kun (nolsiz), `%%` foiz belgisi.
+fn format(time: int, zone: int, pattern: str) -> str {
+    let d = of(time, zone)
+    var out = ""
+    var mark = false
+    for c in pattern.chars() {
+        if mark {
+            out += match c {
+                "Y" => str(d.year)
+                "m" => _two(d.month)
+                "d" => _two(d.day)
+                "e" => str(d.day)
+                "H" => _two(d.hour)
+                "M" => _two(d.minute)
+                "S" => _two(d.second)
+                "B" => _MONTHS.split(" ")[d.month - 1]
+                "A" => _DAYS.split(" ")[d.weekday]
+                "%" => "%"
+                _ => "%{c}"
+            }
+            mark = false
+        } else if c == "%" {
+            mark = true
+        } else {
+            out += c
+        }
+    }
+    return if mark { "{out}%" } else { out }
+}
+
+// `2027-01-31` yoki `2027-01-31 15:04[:05]` (o'rtada `T` ham mumkin), masalan brauzerning `type="date"` maydonidan.
+fn parse(text: str, zone: int) -> Option[int] {
+    let parts = text.trim().replace("T", " ").split(" ")
+    if parts.len > 2 { return none }
+    let d = _numbers(parts[0], "-", [4, 2, 2])?
+    var t = [0, 0, 0]
+    if parts.len == 2 { t = if parts[1].len == 5 { _numbers(parts[1], ":", [2, 2])? + [0] } else { _numbers(parts[1], ":", [2, 2, 2])? } }
+    let date = Date(
+        year: d[0],
+        month: d[1],
+        day: d[2],
+        hour: t[0],
+        minute: t[1],
+        second: t[2],
+        weekday: 0
+    )
+    if d[1] < 1 or d[1] > 12 or d[2] < 1 or t[0] > 23 or t[1] > 59 or t[2] > 59 { return none }
+    // 31-fevral boshqa oyga o'tib ketadi.
+    let time = date.time(zone)
+    if of(time, zone).day != d[2] { return none }
+    return some(time)
+}
+
+fn _numbers(text: str, sep: str, sizes: List[int]) -> Option[List[int]] {
+    let parts = text.split(sep)
+    if parts.len != sizes.len { return none }
+    var out: List[int] = []
+    for i, p in parts {
+        if p.len != sizes[i] { return none }
+        for k in 0..p.len {
+            if p.byte(k) < 48 or p.byte(k) > 57 { return none }
+        }
+        out.push(p.to_int()?)
+    }
+    return some(out)
+}
