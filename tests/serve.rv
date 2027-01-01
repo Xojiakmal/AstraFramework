@@ -138,7 +138,7 @@ fn check(dir: str) -> Result[void] {
     let cookie = inside.headers["set-cookie"].split(";")[0]
     print(http.request("GET", "{base}/in/live", {"Accept": "application/json"}, "", 10.0)?.status)
     let got: Channel[Result[int]] = channel(1)
-    spawn listen("{base.replace("http", "ws")}/in/live", cookie, "{dir}/ws", got)
+    spawn listen(base.replace("http://", ""), cookie, "{dir}/ws", got)
     for _ in 0..250 {
         if fs.read("{dir}/ws").or_else("") == "" { os.sleep(0.02) }
     }
@@ -155,7 +155,7 @@ fn check(dir: str) -> Result[void] {
 fn serve(cmd: str, done: Channel[Result[void]]) { done.send(sh(cmd)) }
 
 // Server ulanishni yopguncha eshitadi.
-fn listen(url: str, cookie: str, out: str, done: Channel[Result[int]]) { done.send(os.run("curl", ["-sN", "-m", "20", "-H", "Cookie: {cookie}", "-o", out, url])) }
+fn listen(host: str, cookie: str, out: str, done: Channel[Result[int]]) { done.send(os.run("python3", ["tests/ws.py", host, "/in/live", cookie, out])) }
 
 fn main() -> Result[void] {
     if args().len > 0 { return build()?.run() }
