@@ -417,12 +417,6 @@ fn _type[T: Json](of: Option[T]) -> json.Type {
 fn App._add(inout self, method: str, path: str, query: Option[json.Type], input: Option[json.Type], output: Option[json.Type], run: fn(Ctx) -> Result[web.Reply]) {
     // Guruhning o'z manzili: `g.get("/")` `/api` bo'ladi, `/api/` emas.
     let full = if self._prefix != "" and path == "/" { self._prefix } else { "{self._prefix}{path}" }
-    match output {
-        some(t) => {
-            if _is_reply(t) { self._note("{method} {full}: `web.Reply` qaytaradigan handler uchun `page`, `form` yoki `route` ishlating") }
-        }
-        none => {}
-    }
     self._routes.push(Route(
         method: method,
         path: full,
@@ -436,18 +430,6 @@ fn App._add(inout self, method: str, path: str, query: Option[json.Type], input:
         output: output,
         _run: run
     ))
-}
-
-fn _is_reply(t: json.Type) -> bool {
-    match t {
-        object(_, fields) => {
-            for f in fields {
-                if f.name == "_cookies" { return true }
-            }
-            return false
-        }
-        _ => return false
-    }
 }
 
 // Qiymat JSON bo'lib yuboriladi, `null` (masalan, `none`) 204 beradi.

@@ -237,9 +237,6 @@ fn main() -> Result[void] {
     print(test.run(site, [test.case("oqim", flow), test.case("iz qolmaydi", empty), test.case("yiqiladi", fails)]))
 
     // Xato yozilgan ilovalar yoqilmaydi.
-    var b = app.open("sqlite::memory:")?
-    b.get("/x", fn(c: app.Ctx) -> Result[web.Reply] { return web.text(200, "") })
-    print(b.mount().is_err(), b.call("routes", []))
     var c = app.open("sqlite::memory:")?
     c.group("/a", fn(g: app.App) -> Result[app.App] {
         var x = g

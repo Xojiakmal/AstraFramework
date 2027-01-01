@@ -65,5 +65,4 @@ true {"error":"Topilmadi"} 405
     olingan:  2
 2 ta o'tdi, 1 ta yiqildi
 err(Error(message: "testlar o'tmadi"))
-true err(Error(message: "GET /x: `web.Reply` qaytaradigan handler uchun `page`, `form` yoki `route` ishlating"))
 err(Error(message: "/a/s: statik fayllar hammaga ochiq, yopiq guruhdan chiqaring"))
