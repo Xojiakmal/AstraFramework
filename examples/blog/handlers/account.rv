@@ -1,9 +1,12 @@
-// Ro'yxatdan o'tish, kirish, chiqish va parolni tiklash.
+// Ro'yxatdan o'tish, kirish, ikkinchi bosqich, chiqish va parolni tiklash.
 import astra/app
 import astra/auth
 import astra/check
 import astra/mail
 import astra/queue
+import astra/text
+import astra/totp
+import handlers/profile
 import models/user
 import sql
 import web
@@ -11,6 +14,8 @@ import web
 struct Register { name: str, email: str, password: str }
 
 struct Login { email: str, password: str }
+
+struct Code { ticket: str, code: str }
 
 struct Forgot { email: str }
 
@@ -20,11 +25,24 @@ struct Empty {}
 
 fn _password(text: str) -> check.Check { return check.length("password", text, 8, 200) }
 
-// Kiritadi va `?next=` dagi yoki bosh sahifaga o'tkazadi.
+// Kiritadi va `?next=` dagi yoki bosh sahifaga o'tkazadi. Ikkinchi bosqich yoqilgan bo'lsa, avval kod so'raladi.
 fn _enter(c: app.Ctx, id: int) -> Result[web.Reply] {
+    if totp.enabled(c.db, id)? { return _ask(c, auth.ticket(c.db, id, "code", 600)?, {}) }
+    return _open(c, id)
+}
+
+fn _ask(c: app.Ctx, ticket: str, wrong: Map[str, str]) -> Result[web.Reply] { return c.form("account/code.html", {"ticket": ticket, "next": text.escape(c.next("/"))}, wrong) }
+
+fn _open(c: app.Ctx, id: int) -> Result[web.Reply] {
     var rep = web.redirect(c.next("/"))?
     c.login(id, &rep)?
     return ok(rep)
+}
+
+fn code(c: app.Ctx, f: Code) -> Result[web.Reply] {
+    let id = auth.peek(c.db, "code", f.ticket)?
+    if not c.second(id, f.code)? { return _ask(c, f.ticket, {"code": "Kod noto'g'ri yoki ishlatilgan"}) }
+    return _open(c, auth.redeem(c.db, "code", f.ticket)?)
 }
 
 fn register(c: app.Ctx, f: Register) -> Result[web.Reply] {
@@ -37,7 +55,10 @@ fn register(c: app.Ctx, f: Register) -> Result[web.Reply] {
     ])
     if wrong.len > 0 { return c.form("account/register.html", f, wrong) }
     match auth.register(user.table(c.db), {"name": f.name.trim(), "email": email}, f.password) {
-        ok(u) => return _enter(c, u.id)
+        ok(u) => {
+            profile.send_verify(c, u)?
+            return _enter(c, u.id)
+        }
         err(e) => {
             if e.code != sql.DUPLICATE { return err(e) }
             return c.form("account/register.html", f, {"email": "Bu email allaqachon ro'yxatdan o'tgan"})
@@ -94,6 +115,7 @@ fn add(a: app.App) -> Result[app.App] {
     x.form("/register", register)
     x.page("/login", fn(c: app.Ctx) -> Result[web.Reply] { return c.form("account/login.html", {}, {}) })
     x.form("/login", login)
+    x.form("/code", code)
     x.form("/logout", logout)
     x.page("/forgot", fn(c: app.Ctx) -> Result[web.Reply] { return c.page("account/forgot.html", {}) })
     x.form("/forgot", forgot)

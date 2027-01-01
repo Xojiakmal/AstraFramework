@@ -38,7 +38,38 @@ blog.uz {
 
 nginx'da `X-Forwarded-For`, `X-Forwarded-Proto` va `Host` sarlavhalarini uzating, WebSocket bo'lsa `Upgrade` ni ham. Proksi boshqa kompyuterda bo'lsa, manzilini `site.rv` da `a.proxies` ga yozing.
 
+## Kuzatuv
+
+Yangi loyihada `a.watch()` yoqilgan:
+
+| Manzil | Javob |
+|---|---|
+| `/health` | jarayon tirik bo'lsa 200 |
+| `/ready` | baza javob bersa va migratsiyalar bajarilgan bo'lsa 200, aks holda 503. Sababi faqat logda |
+| `/metrics` | Prometheus matni. `METRICS_TOKEN` (kamida 16 belgi) berilmasa yoki noto'g'ri bo'lsa 404 |
+
+Prometheus sozlamasi:
+
+```yaml
+scrape_configs:
+  - job_name: blog
+    authorization: { credentials: TOKEN }
+    static_configs: [{ targets: ["127.0.0.1:8000"] }]
+```
+
+- Har javobda `X-Request-Id` bor, shu so'rovning log qatorlarida ham o'sha raqam turadi. `LOG=json` har qatorni JSON qiladi.
+- 500 ms dan uzoq SQL logga yoziladi. Chegara: `a.slow_sql`. `astra serve` bitta so'rovda ko'p takrorlangan SQL'ni ham aytadi: odatda `with` unutilgan bo'ladi.
+- Xato sahifasida sabab, SQL va sarlavhalar faqat `astra serve` da va faqat shu kompyuterdan ko'rinadi.
+
+## Brauzer himoyasi
+
+`a.csp = app.CSP` faqat o'z saytingizdagi skript va uslubga ruxsat beradi. Sahifa ichidagi `<script>` va `<style>` ga `nonce="{{ csp_nonce }}"` yozing, `onclick=` va `style=` atributlari ishlamaydi. Boshqa manzil kerak bo'lsa, qatorning o'zini yozing, `'nonce'` o'rniga har javobda yangi qiymat qo'yiladi. `a.hsts = 31536000` brauzerga bir yil faqat HTTPS bilan kirishni aytadi, HTTP'da yuborilmaydi.
+
+Foydalanuvchi bergan manzilga so'rov yuborsangiz (webhook, rasm havolasi), `http.request` emas, `http.safe` ishlating: u ichki tarmoqqa ulanmaydi.
+
 ## Tekshiruv ro'yxati
+
+- `APP_KEY` bor (`astra key` yozadi) va nusxasi xavfsiz joyda.
 
 - `APP_URL` haqiqiy manzil: xatlardagi havolalar shundan boshlanadi.
 - `MAIL_URL` `log` emas.

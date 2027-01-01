@@ -1,0 +1,175 @@
+// Ikki bosqichli kirish: telefondagi dastur har 30 soniyada beradigan kod (TOTP, RFC 6238) va zaxira kodlar.
+// Maxfiy kalit bazada APP_KEY bilan shifrlangan: APP_KEY almashsa, eski kodlar o'tmaydi va `totp.disable` bilan o'chiriladi.
+import astra/env
+import astra/orm
+import astra/text
+import bytes
+import crypto
+import sql
+import web
+
+// Zaxira kodlar soni.
+let CODES = 10
+
+let _ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+struct Setup {
+    // Telefonga qo'lda yoziladigan kalit.
+    secret: str
+    // QR kodga aylantiriladigan yoki telefonda bosiladigan havola.
+    url: str
+}
+
+struct Row { secret: str, step: int, ready: int }
+
+fn _base32(b: bytes.Bytes) -> str {
+    var out = ""
+    var hold = 0
+    var bits = 0
+    for i in 0..b.len {
+        hold = hold * 256 + b.at(i)
+        bits += 8
+        while bits >= 5 {
+            bits -= 5
+            var unit = 1
+            for _ in 0..bits { unit *= 2 }
+            out += _ALPHABET.slice(hold / unit, hold / unit + 1)
+            hold = hold % unit
+        }
+    }
+    if bits > 0 {
+        for _ in bits..5 { hold *= 2 }
+        out += _ALPHABET.slice(hold, hold + 1)
+    }
+    return out
+}
+
+fn _unbase32(s: str) -> bytes.Bytes {
+    var out: List[int] = []
+    var hold = 0
+    var bits = 0
+    for i in 0..s.len {
+        hold = hold * 32 + _ALPHABET.find(s.slice(i, i + 1)).or_else(0)
+        bits += 5
+        if bits >= 8 {
+            bits -= 8
+            var unit = 1
+            for _ in 0..bits { unit *= 2 }
+            out.push(hold / unit)
+            hold = hold % unit
+        }
+    }
+    return bytes.from_list(out)
+}
+
+// `Setup.secret` kalitining shu paytdagi kodi, testlar uchun: `totp.at(s.secret, orm.now())`.
+fn at(secret: str, time: int) -> str { return code(_unbase32(secret), time / 30, 6) }
+
+// `step`: 1970-yildan beri o'tgan 30 soniyalar soni.
+fn code(key: bytes.Bytes, step: int, digits: int) -> str {
+    let h = crypto.hmac_sha1(key, bytes.from_int_be(step, 8))
+    var ten = 1
+    for _ in 0..digits { ten *= 10 }
+    let n = str(h.int_be(h.at(19) % 16, 4) % 2147483648 % ten)
+    return "{"0".repeat(digits - n.len)}{n}"
+}
+
+fn _row(db: sql.Db, user: int) -> Result[Option[Row]] {
+    let rows: List[Row] = db.select("select secret, step, ready from astra_totp where user_id = ?", [user])?
+    return ok(rows.get(0))
+}
+
+fn _about(user: int) -> bytes.Bytes { return bytes.from("astra-totp {user}") }
+
+// Kod shu paytga mos kelsa, uning qadami. Ishlatilgan (`after` gacha) qadamlar yaramaydi, soat 30 soniyagacha farq qilishi mumkin.
+fn _match(e: env.Env, user: int, r: Row, given: str) -> Result[Option[int]] {
+    let key = crypto.open(e.key("totp")?, bytes.from_base64(r.secret)?, _about(user))?
+    let now = orm.now() / 30
+    for s in [now, now - 1, now + 1] {
+        if s > r.step and crypto.equal(code(key, s, 6), given) { return ok(some(s)) }
+    }
+    return ok(none)
+}
+
+fn _tidy(given: str) -> str { return given.replace(" ", "").replace("-", "").lower() }
+
+fn enabled(db: sql.Db, user: int) -> Result[bool] {
+    return ok(match _row(db, user)? {
+        some(r) => r.ready == 1
+        none => false
+    })
+}
+
+// Yangi kalit. `enable` birinchi kodni tekshirmaguncha kirishga ta'siri yo'q. `label`: telefonda ko'rinadigan nom, odatda email.
+fn begin(db: sql.Db, e: env.Env, user: int, label: str) -> Result[Setup] {
+    let key = crypto.random(20)
+    let box = crypto.seal(e.key("totp")?, key, _about(user)).base64()
+    db.tx(fn(d: sql.Db, box: str) -> Result[void] {
+        if enabled(d, user)? { return web.fail(409, "Ikki bosqichli kirish allaqachon yoqilgan") }
+        d.exec("delete from astra_totp where user_id = ?", [user])?
+        d.exec("insert into astra_totp(user_id, secret, step, ready) values(?, ?, 0, 0)", [user, box])?
+        return ok()
+    }, box)?
+    let name = e.get_or("APP_NAME", "Astra").replace(":", " ")
+    let secret = _base32(key)
+    return ok(Setup(secret: secret, url: "otpauth://totp/{text.escape(name)}:{text.escape(label.replace(":", " "))}?secret={secret}&issuer={text.escape(name)}"))
+}
+
+// Telefondagi birinchi kod bilan yoqadi va zaxira kodlarni qaytaradi: ular faqat shu yerda ko'rinadi. Kod noto'g'ri bo'lsa, 422.
+fn enable(db: sql.Db, e: env.Env, user: int, given: str) -> Result[List[str]] {
+    let wrong = "Kod noto'g'ri yoki eskirgan"
+    let r = _row(db, user)?.or_else(Row(secret: "", step: 0, ready: 1))
+    if r.ready == 1 { return web.fail(422, wrong) }
+    match _match(e, user, r, _tidy(given))? {
+        some(s) => {
+            return db.tx(fn(d: sql.Db, s: int) -> Result[List[str]] {
+                if d.exec("update astra_totp set ready = 1, step = ? where user_id = ? and ready = 0 and secret = ?", [s, user, r.secret])? == 0 { return web.fail(422, wrong) }
+                return codes(d, e, user)
+            }, s)
+        }
+        none => return web.fail(422, wrong)
+    }
+}
+
+fn _hash(e: env.Env, user: int, given: str) -> Result[str] { return ok(crypto.hmac_bytes(e.key("codes")?, bytes.from("{user} {given}")).hex()) }
+
+// Yangi zaxira kodlar, eskilari bekor bo'ladi.
+fn codes(db: sql.Db, e: env.Env, user: int) -> Result[List[str]] {
+    return db.tx(fn(d: sql.Db, n: int) -> Result[List[str]] {
+        d.exec("delete from astra_codes where user_id = ?", [user])?
+        var out: List[str] = []
+        for _ in 0..n {
+            let c = _base32(crypto.random(7)).lower().slice(0, 10)
+            d.exec("insert into astra_codes(user_id, hash) values(?, ?)", [user, _hash(e, user, c)?])?
+            out.push("{c.slice(0, 5)}-{c.slice(5, 10)}")
+        }
+        return ok(out)
+    }, CODES)
+}
+
+// Ishlatilmagan zaxira kodlar soni.
+fn left(db: sql.Db, user: int) -> Result[int] { return ok(db.query("select hash from astra_codes where user_id = ?", [user])?.len) }
+
+// Telefondagi yoki zaxira kod to'g'rimi. Har kod bir marta ishlaydi. Urinishlarni `c.second` cheklaydi.
+fn check(db: sql.Db, e: env.Env, user: int, given: str) -> Result[bool] {
+    let text = _tidy(given)
+    match _row(db, user)? {
+        some(r) => {
+            if r.ready == 0 { return ok(false) }
+            if text.len == 10 { return ok(db.exec("delete from astra_codes where user_id = ? and hash = ?", [user, _hash(e, user, text)?])? > 0) }
+            match _match(e, user, r, text)? {
+                // Bir vaqtda kelgan ikki so'rovdan bittasi o'tadi.
+                some(s) => return ok(db.exec("update astra_totp set step = ? where user_id = ? and step < ?", [s, user, s])? > 0)
+                none => return ok(false)
+            }
+        }
+        none => return ok(false)
+    }
+}
+
+fn disable(db: sql.Db, user: int) -> Result[void] {
+    return db.tx(fn(d: sql.Db, u: int) -> Result[void] {
+        for t in ["totp", "codes"] { d.exec("delete from astra_{t} where user_id = ?", [u])? }
+        return ok()
+    }, user)
+}

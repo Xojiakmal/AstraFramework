@@ -31,7 +31,7 @@ fn join(t: test.Client) -> Result[test.Client] {
 
 fn register(t: test.Client) -> Result[void] {
     let ali = join(t)?
-    test.has(ali.page("/")?, "<span>Ali</span>")?
+    test.has(ali.page("/")?, "<a href=\"/account\">Ali</a>")?
     let out = ali.keep(ali.form("/logout", {})?)
     test.has(out.page("/")?, "Kirish")?
     test.status(t.form("/login", {"email": "ali@sayt.uz", "password": "boshqa"})?, 422)?
@@ -44,11 +44,12 @@ fn reset(t: test.Client) -> Result[void] {
     join(t)?
     test.status(t.form("/forgot", {"email": "yoq@sayt.uz"})?, 200)?
     test.status(t.form("/forgot", {"email": "ali@sayt.uz"})?, 200)?
-    test.equal(t.mails()?.len, 0)?
+    // Birinchisi ro'yxatdan o'tgandagi tasdiqlash xati.
+    test.equal(t.mails()?.len, 1)?
     test.equal(t.work("default")?, 2)?
     let all = t.mails()?
-    test.equal(all.len, 1)?
-    let key = all[0].html.split("token=")[1].split("\"")[0]
+    test.equal(all.len, 2)?
+    let key = all[1].html.split("token=")[1].split("\"")[0]
     test.status(t.page("/reset?token={key}")?, 200)?
     test.status(t.form("/reset", {"token": key, "password": "yangi-parol"})?, 303)?
     test.status(t.form("/reset", {"token": key, "password": "yana-parol"})?, 400)?

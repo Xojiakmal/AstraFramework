@@ -1,4 +1,5 @@
 // HTML va manzil uchun matnni ekranlash.
+import bytes
 
 fn html(s: str) -> str { return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
 
@@ -12,4 +13,25 @@ fn escape(s: str) -> str {
         out += if good { s.slice(i, i + 1) } else { "%{hex.slice(c / 16, c / 16 + 1)}{hex.slice(c % 16, c % 16 + 1)}" }
     }
     return out
+}
+
+// `escape` ning teskarisi. Noto'g'ri `%` o'zicha qoladi.
+fn unescape(s: str) -> Result[str] {
+    var out: List[int] = []
+    var i = 0
+    while i < s.len {
+        if s.byte(i) == 37 and i + 2 < s.len {
+            match bytes.from_hex(s.slice(i + 1, i + 3)) {
+                ok(b) => {
+                    out.push(b.at(0))
+                    i += 3
+                    continue
+                }
+                err(_) => {}
+            }
+        }
+        out.push(s.byte(i))
+        i += 1
+    }
+    return bytes.from_list(out).text()
 }

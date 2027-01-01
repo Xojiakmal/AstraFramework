@@ -57,6 +57,7 @@ To'liq namuna: [examples/blog](../examples/blog). Unda sayt, JSON API, izoh haqi
 | `astra failed`, `retry ID\|all`, `forget ID\|all` | muvaffaqiyatsiz ishlar |
 | `astra schedule`, `astra routes` | jadvaldagi ishlar va yo'llar ro'yxati |
 | `astra build [-o FAYL]` | serverga qo'yiladigan dastur |
+| `astra key` | `.env` ga yangi `APP_KEY` yozish |
 | `astra update [--force]` | loyihadagi framework'ni yangilash. `vendor/astra` qo'lda o'zgartirilgan yoki o'rnatilgan versiya eskiroq bo'lsa to'xtaydi, `--force` baribir almashtiradi |
 
 ## Sozlamalar
@@ -69,6 +70,9 @@ Qiymat avval muhit o'zgaruvchisidan, keyin `.env` dan olinadi.
 | `DATABASE_POOL` | avtomatik | bazaga ulanishlar soni |
 | `HOST`, `PORT` | `127.0.0.1`, `8000` | |
 | `WORKERS` | yadrolarga qarab | so'rov bajaradigan oqimlar |
+| `APP_KEY` | `astra new` yozadi | imzo va shifr kaliti, kamida 32 belgi. Yo'q bo'lsa `astra key` |
+| `LOG` | `text` | `json` log yig'uvchi dastur uchun |
+| `METRICS_TOKEN` | | `/metrics` kaliti, [Kuzatuv](serverga.md#kuzatuv) |
 | `ZONE` | `0` | UTC'dan farq, soatda. Yozgi vaqtga o'tish hisobga olinmaydi |
 | `CACHE` | `memory` | bir necha server bo'lsa `database` |
 | `APP_NAME`, `APP_URL` | | hujjatdagi nom va xatlardagi havolalar boshi |

@@ -1,6 +1,6 @@
 # Foydalanuvchi, token va rollar
 
-Yangi loyihada ro'yxatdan o'tish, kirish, chiqish va parolni tiklash tayyor: `handlers/account.rv`.
+Yangi loyihada ro'yxatdan o'tish, kirish, chiqish va parolni tiklash tayyor: `handlers/account.rv`. Email tasdig'i, ikki bosqichli kirish va qurilmalar ro'yxati `/account` sahifasida: `handlers/profile.rv`.
 
 ```raven
 import astra/app
@@ -41,10 +41,84 @@ fn promote(c: app.Ctx) -> Result[void] {
 | `auth.set_password`, `check_password`, `logout_all` | parol va hamma qurilmadan chiqarish |
 | `auth.ticket(db, id, "reset", 3600)?`, `auth.reset(db, kalit, parol)?` | xatdagi bir martalik havola |
 | `auth.token`, `tokens`, `revoke`, `revoke_all` | API kalitlari |
+| `auth.token_for(db, id, nom, kun, ["posts.read"])?` | faqat shu ishlarga yaraydigan kalit |
+| `auth.sessions(db, c.req, id)?`, `close_session(db, id, sessiya)?` | qurilmalar ro'yxati va bittasini chiqarish |
+| `auth.verify(db, id, email)?`, `is_verified(db, id, email)?` | email tasdig'i. Email almashsa, tasdiq o'tmaydi |
 | `auth.grant`, `ungrant`, `roles` | rollar |
 | `auth.forget(db, id)?` | foydalanuvchini o'chirganda sessiya, token va rollarini ham o'chirish |
 
+## Ruxsat qoidalari
+
+Rol odamga, qoida esa aniq yozuvga qaraydi: shu maqolani shu odam o'zgartira oladimi.
+
+```raven
+import astra/app
+import models/post
+
+fn edit(c: app.Ctx) -> Result[post.Post] {
+    let p = post.table(c.db).find(c.req.int("id")?)?
+    c.may("post.edit", p)?
+    return ok(p)
+}
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.policy("post.edit", fn(c: app.Ctx, p: post.Post) -> Result[bool] { return ok(p.user_id == c.user()? or c.can("admin")?) })
+    x.get("/api/posts/:id/edit", edit)
+    return ok(x)
+}
+```
+
+`c.may` ruxsat bo'lmasa 403 beradi, `c.can_do` esa `bool` qaytaradi (tugmani ko'rsatish uchun). `a.policy` bilan yozilmagan nom hech qachon ruxsat bermaydi: 500 va logda sababi.
+
+## API kalitining doirasi
+
+`auth.token` hamma ishga yaraydi. `auth.token_for` bergan kalit esa faqat `scope` so'ralgan joyda va faqat ro'yxatidagi ishga o'tadi, `scope` so'ramagan handler uni tanimaydi (401). Cookie bilan kirgan odamga doira ta'sir qilmaydi.
+
+```raven
+import astra/app
+import models/user
+
+fn list(c: app.Ctx) -> Result[user.User] { return user.table(c.db).find(c.user()?) }
+
+fn api(g: app.App) -> Result[app.App] {
+    var x = g
+    // Bitta handler ichida: c.scope("posts.read")?
+    x.need_scope("posts.read")
+    x.get("/me", list)
+    return ok(x)
+}
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.group("/api/v1", api)?
+    return ok(x)
+}
+```
+
+## Ikki bosqichli kirish
+
+`astra/totp` telefondagi kod dasturlari (Google Authenticator, Aegis) bilan ishlaydi.
+
+| Chaqiruv | Vazifasi |
+|---|---|
+| `totp.begin(c.db, c.settings(), id, email)?` | yangi kalit: `secret` va `url` (`otpauth://`) |
+| `totp.enable(c.db, c.settings(), id, kod)?` | birinchi kod to'g'ri bo'lsa yoqadi, 10 ta zaxira kod qaytaradi |
+| `c.second(id, kod)?` | kirishdagi kod yoki zaxira kod, urinishlar cheklangan |
+| `totp.enabled`, `left`, `codes`, `disable` | holati, qolgan zaxira kodlar, yangilari, o'chirish |
+
+- Har kod bir marta ishlaydi. Kalit bazada `APP_KEY` bilan shifrlangan, zaxira kodlar xeshlangan.
+- `c.login` ikkinchi bosqichni o'zi so'ramaydi: uni `handlers/account.rv` dagi `_enter` qiladi. Yangi kirish yo'li qo'shsangiz, u ham `_enter` orqali o'tsin.
+- API kalitlar kodsiz ishlaydi.
+- QR rasm chizilmaydi: telefonda `url` havolasi ochiladi, kompyuterda kalit qo'lda yoziladi.
+
+## Imzolangan havola
+
+Kirmasdan ochiladigan vaqtinchalik havola: `c.sign("/hisobot/7", 3600)?` oxiriga muddat va imzo qo'shadi, handler boshidagi `c.signed()?` esa o'zgartirilgan yoki eskirganini 403 bilan qaytaradi. Havola muddati tugaguncha qayta-qayta ochiladi, bir martaligi kerak bo'lsa `auth.ticket`.
+
 ## Bilib qo'ying
+
+- `APP_KEY` almashsa, imzolangan havolalar va yoqilgan ikki bosqichli kirish o'tmay qoladi. Kalit yo'qolsa, odamlarga `totp.disable` qilib, qaytadan yoqtirish kerak. Zaxira kodlarga ta'sir qilmaydi.
 
 - `attempt` bitta tarmoqdan daqiqada 30 ta, bitta loginga 5 ta, hamma joydan bitta loginga soatiga 100 ta urinishga ruxsat beradi. Oxirgisi parol terishni to'xtatadi, lekin kimdir ataylab birovning loginini bir soatgacha yopib qo'yishi ham mumkin. Ochiq sessiyalarga bu ta'sir qilmaydi.
 - Cheklov hisoblari har jarayonning xotirasida: ikki server bo'lsa, chegara ham ikki baravar.

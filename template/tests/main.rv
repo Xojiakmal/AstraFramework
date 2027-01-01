@@ -1,5 +1,7 @@
 // `astra test`. Har test o'z tranzaksiyasida ishlaydi, yozganlari bazada qolmaydi.
+import astra/orm
 import astra/test
+import astra/totp
 import models/user
 import site
 
@@ -8,7 +10,10 @@ fn main() -> Result[void] {
         test.case("bosh sahifa", home),
         test.case("ro'yxatdan o'tish va chiqish", register),
         test.case("noto'g'ri forma", mistakes),
-        test.case("parolni tiklash", reset)
+        test.case("parolni tiklash", reset),
+        test.case("email tasdig'i", verify),
+        test.case("ikki bosqichli kirish", second),
+        test.case("qurilmalar", devices)
     ])
 }
 
@@ -52,13 +57,62 @@ fn reset(t: test.Client) -> Result[void] {
     join(t)?
     test.status(t.form("/forgot", {"email": "yoq@sayt.uz"})?, 200)?
     test.status(t.form("/forgot", {"email": "ali@sayt.uz"})?, 200)?
-    test.equal(t.mails()?.len, 0)?
+    // Birinchisi ro'yxatdan o'tgandagi tasdiqlash xati.
+    test.equal(t.mails()?.len, 1)?
     test.equal(t.work("default")?, 2)?
     let all = t.mails()?
-    test.equal(all.len, 1)?
-    let key = all[0].html.split("token=")[1].split("\"")[0]
+    test.equal(all.len, 2)?
+    let key = all[1].html.split("token=")[1].split("\"")[0]
     test.status(t.page("/reset?token={key}")?, 200)?
     test.status(t.form("/reset", {"token": key, "password": "yangi-parol"})?, 303)?
     test.status(t.form("/reset", {"token": key, "password": "yana-parol"})?, 400)?
     return test.status(t.form("/login", {"email": "ali@sayt.uz", "password": "yangi-parol"})?, 303)
+}
+
+fn verify(t: test.Client) -> Result[void] {
+    let ali = join(t)?
+    test.has(ali.page("/account")?, "hali tasdiqlanmagan")?
+    let path = "/account/verify/"
+    let link = "{path}{t.mails()?[0].html.split(path)[1].split("\"")[0].replace("&amp;", "&")}"
+    test.status(ali.page(link.replace("ali", "vali"))?, 403)?
+    test.status(t.page(link)?, 303)?
+    let vali = t.keep(t.form("/register", {"name": "Vali", "email": "vali@sayt.uz", "password": PASSWORD})?)
+    test.status(vali.page(link)?, 403)?
+    test.status(ali.page(link)?, 303)?
+    return test.that(not ali.page("/account")?.body.contains("hali tasdiqlanmagan"), "email tasdiqlanmadi")
+}
+
+fn second(t: test.Client) -> Result[void] {
+    let ali = join(t)?
+    let secret = ali.form("/account/totp", {})?.body.split("qo'shing: <code>")[1].split("<")[0]
+    test.status(ali.form("/account/totp/on", {"code": "000"})?, 422)?
+    let done = ali.form("/account/totp/on", {"code": totp.at(secret, orm.now())})?
+    test.status(done, 200)?
+    let spare = done.body.split("<li><code>")[1].split("<")[0]
+
+    let ask = t.form("/login?next=/account", {"email": "ali@sayt.uz", "password": PASSWORD})?
+    test.status(ask, 200)?
+    test.that(not ask.headers.get_or("set-cookie", "").contains("astra"), "kodsiz kirildi")?
+    let ticket = ask.body.split("name=\"ticket\" value=\"")[1].split("\"")[0]
+    test.status(t.form("/code", {"ticket": ticket, "code": "000000"})?, 422)?
+    let inside = t.form("/code?next=/account", {"ticket": ticket, "code": spare})?
+    test.status(inside, 303)?
+    test.status(t.keep(inside).page("/account")?, 200)?
+    // Zaxira kod ham, chipta ham bir martalik.
+    test.status(t.form("/code", {"ticket": ticket, "code": spare})?, 400)?
+    test.status(ali.form("/account/totp/off", {"code": spare})?, 422)?
+    return test.status(ali.form("/account/totp/off", {"code": totp.at(secret, orm.now() + 30)})?, 303)
+}
+
+fn devices(t: test.Client) -> Result[void] {
+    let ali = join(t)?
+    var phone = t
+    phone.headers["User-Agent"] = "Telefon <1>"
+    phone = phone.keep(phone.form("/login", {"email": "ali@sayt.uz", "password": PASSWORD})?)
+    let seen = ali.page("/account")?
+    test.has(seen, "Telefon &lt;1&gt;")?
+    let id = seen.body.split("/account/sessions/")[1].split("\"")[0]
+    test.status(ali.form("/account/sessions/{id}", {})?, 303)?
+    test.status(phone.page("/account")?, 303)?
+    return test.status(ali.page("/account")?, 200)
 }

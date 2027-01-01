@@ -1040,7 +1040,22 @@ fn _system() -> List[Migration] {
     var token = _op("index", "astra_tokens")
     token.index = some(Index(name: "astra_tokens_token_unique", columns: ["token"], unique: true))
     ops.push(token)
-    return [Migration(name: "astra_0001", ops: ops)]
+    // 0.2: qurilmalar ro'yxati, token doirasi, tasdiqlangan email va ikki bosqichli kirish.
+    var more: List[Op] = []
+    for x in [
+        _own("astra_verified", ["user_id int", "email str 255", "at int"], "user_id", []),
+        _own("astra_totp", ["user_id int", "secret str 255", "step int", "ready int"], "user_id", []),
+        _own("astra_codes", ["user_id int", "hash str 64"], "user_id,hash", [])
+    ] { more = more + _create(x) }
+    for c in _own("astra_sessions", ["agent str 255", "ip str 64"], "", []).columns { more.push(_add("astra_sessions", c)) }
+    for c in _own("astra_tokens", ["scopes str 255"], "", []).columns { more.push(_add("astra_tokens", c)) }
+    return [Migration(name: "astra_0001", ops: ops), Migration(name: "astra_0002", ops: more)]
+}
+
+fn _add(table: str, c: Column) -> Op {
+    var op = _op("add", table)
+    op.column = some(c)
+    return op
 }
 
 fn _own(name: str, cols: List[str], key: str, indexes: List[str]) -> Schema {
@@ -1223,8 +1238,10 @@ fn up(db: sql.Db, url: str, dir: str) -> Result[List[str]] {
         let rows = _rows(d)?
         var batch = 1
         for r in rows { batch = max(batch, r.batch + 1) }
+        var own: Map[str, Schema] = {}
         for m in _system() {
-            if not _finished(rows, m.name) { _up_one(d, {}, m, 0)? }
+            if not _finished(rows, m.name) { _up_one(d, own, m, 0)? }
+            _replay(&own, m)?
         }
         // Ko'rinish faqat bazada haqiqatan bajarilganlaridan yasaladi: orada qolgan eski fayl ham to'g'ri qo'llanadi.
         var at: Map[str, Schema] = {}

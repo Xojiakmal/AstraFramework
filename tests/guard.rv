@@ -1,0 +1,245 @@
+// Kuzatuv va xavfsizlik: tashxis manzillari, CSP, ishlab chiqish sahifasi, ruxsat qoidasi, token doirasi, imzo, TOTP.
+import astra/app
+import astra/auth
+import astra/migrate
+import astra/orm
+import astra/test
+import astra/totp
+import bytes
+import crypto
+import fs
+import os
+import sql
+import web
+
+struct User { id: int, email: str }
+
+struct Post { id: int, user_id: int }
+
+fn users(db: sql.Db) -> orm.Table[User] { return orm.table(db, "users") }
+
+fn api(g: app.App) -> Result[app.App] {
+    var a = g
+    a.need_scope("posts.read")
+    a.get("/posts", fn(c: app.Ctx) -> Result[int] { return c.user() })
+    a.get("/write", fn(c: app.Ctx) -> Result[int] { return c.scope("posts.write") })
+    a.policy("guruh", fn(c: app.Ctx, p: Post) -> Result[bool] { return ok(false) })
+    return ok(a)
+}
+
+fn build(x: app.App) -> Result[app.App] {
+    var a = x
+    a.model(users(a.db), [])
+    a.csp = app.CSP
+    a.hsts = 60
+    a.watch()
+    // Kuzatuv manzillariga tegmasligi kerak.
+    a.use(fn(c: app.Ctx, next: fn(app.Ctx) -> Result[web.Reply]) -> Result[web.Reply] {
+        if c.req.header("x-to'siq").is_some() { return web.fail(418, "to'siq") }
+        return next(c)
+    })
+    a.policy("post.edit", fn(c: app.Ctx, p: Post) -> Result[bool] { return ok(p.user_id == c.user()?) })
+    a.get("/edit/:owner", fn(c: app.Ctx) -> Result[str] {
+        let p = Post(id: 1, user_id: c.req.int("owner")?)
+        let can = c.can_do("post.edit", p)?
+        c.may("post.edit", p)?
+        return ok("{can}")
+    })
+    a.get("/may/:name", fn(c: app.Ctx) -> Result[str] {
+        c.may(c.req.arg("name")?, Post(id: 1, user_id: 1))?
+        return ok("o'tdi")
+    })
+    a.get("/me", fn(c: app.Ctx) -> Result[int] { return c.user() })
+    a.page("/file/:name", fn(c: app.Ctx) -> Result[web.Reply] {
+        c.signed()?
+        return web.text(200, c.req.arg("name")?)
+    })
+    a.page("/boom", fn(c: app.Ctx) -> Result[web.Reply] {
+        let _ = c.db.query("select 'so''rov izi' as x", [])?
+        return err("ichki <sir>")
+    })
+    a.page("/page", fn(c: app.Ctx) -> Result[web.Reply] { return c.page("page.html", {}) })
+    a.get("/many", fn(c: app.Ctx) -> Result[int] {
+        for i in 0..12 { let _ = users(c.db).eq("id", i).first()? }
+        return ok(1)
+    })
+    a.group("/api", api)?
+    a.docs("/docs")
+    return ok(a)
+}
+
+fn bearer(t: test.Client, key: str) -> test.Client {
+    var x = t
+    x.headers["Authorization"] = "Bearer {key}"
+    return x
+}
+
+fn rules(t: test.Client) -> Result[void] {
+    let u = users(t.db).create({"email": "a@a.uz"})?
+    let a = t.as_user(u.id)?
+    print("qoida", t.get("/edit/{u.id}")?.status, a.get("/edit/{u.id}")?.status, a.get("/edit/{u.id + 1}")?.status, a.get("/may/guruh")?.status, a.get("/may/yoq")?.status)
+    let all = bearer(t, auth.token(t.db, u.id, "hammasi", 1)?)
+    let read = bearer(t, auth.token_for(t.db, u.id, "o'qish", 1, ["posts.read"])?)
+    let other = bearer(t, auth.token_for(t.db, u.id, "boshqa", 1, ["posts", "posts.readx"])?)
+    for x in [a, all, read, other, t] { print("doira", x.get("/api/posts")?.status, x.get("/api/write")?.status, x.get("/me")?.status, x.get("/edit/{u.id}")?.status) }
+    print(auth.tokens(t.db, u.id)?[1].scopes, auth.token_for(t.db, u.id, "x", 1, []).is_err(), auth.token_for(t.db, u.id, "x", 1, ["a,b"]).is_err())
+    return ok()
+}
+
+fn links(t: test.Client) -> Result[void] {
+    let e = app.open("sqlite::memory:")?
+    var env = e.settings()
+    env.preset("APP_KEY", "faqat-testlar-uchun-kalit-0123456789")
+    for url in ["/file/a%20b%3Fc%25", "/file/x?b=1&a=%26", "/file/o'z?until=9999999999"] {
+        let s = auth.sign(env, url, 60)?
+        print("imzo", t.get(s)?.status, t.get(url)?.status, t.get(s.replace("/file/", "/file/z"))?.status, t.get("{s}&a=1")?.status, t.get("{s}0")?.status, t.get(s.replace("until=", "until=9"))?.status)
+    }
+    print("eskirgan", t.get(auth.sign(env, "/file/x", 0)?)?.status, auth.sign(env, "https://a.uz", 60).is_err())
+    var weak = app.open("sqlite::memory:")?.settings()
+    weak.preset("APP_KEY", "qisqa")
+    print(auth.sign(weak, "/x", 60))
+    return ok()
+}
+
+fn sessions(t: test.Client) -> Result[void] {
+    let a = users(t.db).create({"email": "a@a.uz"})?
+    let b = users(t.db).create({"email": "b@a.uz"})?
+    let one = t.as_user(a.id)?
+    let two = t.as_user(a.id)?
+    t.as_user(b.id)?
+    let rows = t.db.query("select token from astra_sessions where user_id = ? order by token", [a.id])?
+    let id = rows[0].get("token").as_str().or_else("").slice(0, 16)
+    print("sessiya", auth.close_session(t.db, b.id, id)?, auth.close_session(t.db, a.id, "%")?, auth.close_session(t.db, a.id, "________________")?, auth.close_session(t.db, a.id, id)?)
+    test.equal(min(one.get("/me")?.status, two.get("/me")?.status), 200)?
+    test.equal(max(one.get("/me")?.status, two.get("/me")?.status), 401)?
+    auth.verify(t.db, a.id, "A@a.uz")?
+    print("email", auth.is_verified(t.db, a.id, "a@a.uz")?, auth.is_verified(t.db, a.id, "yangi@a.uz")?, auth.is_verified(t.db, b.id, "a@a.uz")?)
+    return ok()
+}
+
+fn codes(t: test.Client) -> Result[void] {
+    // RFC 6238, SHA-1 vektorlari.
+    for x in [59, 1111111109, 1111111111, 1234567890, 2000000000, 20000000000] { print(totp.code(bytes.from("12345678901234567890"), x / 30, 8)) }
+    print(totp.at("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59))
+    var env = app.open("sqlite::memory:")?.settings()
+    env.preset("APP_KEY", "faqat-testlar-uchun-kalit-0123456789")
+    let u = 7
+    let s = totp.begin(t.db, env, u, "a@a.uz")?
+    print(s.secret.len, s.url.replace(s.secret, "KALIT"), totp.enabled(t.db, u)?, totp.check(t.db, env, u, totp.at(s.secret, orm.now()))?)
+    print(totp.enable(t.db, env, u, "000000x"))
+    let now = orm.now()
+    let spare = totp.enable(t.db, env, u, totp.at(s.secret, now))?
+    print("yoqildi", totp.enabled(t.db, u)?, spare.len, spare[0].len, totp.begin(t.db, env, u, "x").is_err(), totp.enable(t.db, env, u, totp.at(s.secret, now + 30)).is_err())
+    // Ishlatilgan kod, keyingi kod, yana o'sha, eskisi.
+    print("kod", totp.check(t.db, env, u, totp.at(s.secret, now))?, totp.check(t.db, env, u, totp.at(s.secret, now + 30))?, totp.check(t.db, env, u, totp.at(s.secret, now + 30))?, totp.check(t.db, env, u, totp.at(s.secret, now - 30))?, totp.check(t.db, env, u, "")?)
+    print("zaxira", totp.check(t.db, env, 8, spare[0])?, totp.check(t.db, env, u, " {spare[0].upper()} ")?, totp.check(t.db, env, u, spare[0])?, totp.left(t.db, u)?)
+    // Bazada kalit ochiq turmaydi.
+    let row = t.db.query("select secret from astra_totp where user_id = ?", [u])?[0].get("secret").as_str().or_else("")
+    test.that(not row.contains(s.secret), "kalit ochiq")?
+    // Boshqa odamga ko'chirilgan kalit ochilmaydi.
+    t.db.exec("update astra_totp set user_id = 8 where user_id = ?", [u])?
+    print("ko'chirilgan", totp.check(t.db, env, 8, totp.at(s.secret, now + 30)).is_err())
+    totp.disable(t.db, 8)?
+    print(totp.enabled(t.db, 8)?)
+    return ok()
+}
+
+fn watch(t: test.Client) -> Result[void] {
+    print("kuzatuv", t.get("/health")?.body, t.get("/ready")?.status, t.get("/metrics")?.status, bearer(t, "").get("/metrics")?.status)
+    let stop = t.request("GET", "/health", {"X-To'siq": "1"}, "")?
+    print(stop.status, t.request("GET", "/me", {"X-To'siq": "1"}, "")?.status)
+    return ok()
+}
+
+fn has(text: str, all: List[str]) -> str {
+    var out: List[str] = []
+    for x in all { out.push("{text.contains(x)}") }
+    return out.join(" ")
+}
+
+// 0.1 bazasi: yangi ustun va jadvallar yo'q, sessiyalar esa yangilanishdan keyin ham yashaydi.
+fn upgrade(url: str, dir: str) -> Result[void] {
+    let db = sql.open(url)?
+    migrate.up(db, url, dir)?
+    for t in ["astra_verified", "astra_totp", "astra_codes"] { db.exec("drop table {t}", [])? }
+    for c in [["astra_sessions", "agent"], ["astra_sessions", "ip"], ["astra_tokens", "scopes"]] { db.exec("alter table {c[0]} drop column {c[1]}", [])? }
+    db.exec("delete from astra_migrations where name = 'astra_0002'", [])?
+    db.exec("insert into astra_sessions(token, user_id, seen, until) values('{"ab".repeat(32)}', 5, 9999999999, 9999999999)", [])?
+    db.exec("insert into astra_tokens(token, user_id, name, at, until) values('{"cd".repeat(32)}', 5, 'eski', 1, 0)", [])?
+    print("yangilash", migrate.ready(db)?)
+    migrate.up(db, url, dir)?
+    print(migrate.ready(db)?, db.query("select user_id, agent, ip from astra_sessions", [])?[0], auth.tokens(db, 5)?)
+    auth.forget(db, 5)?
+    db.close()
+    return ok()
+}
+
+fn clean(url: str) -> Result[void] {
+    let db = sql.open(url)?
+    for t in ["users", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_verified", "astra_totp", "astra_codes", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache"] { db.exec("drop table if exists {t}", [])? }
+    db.close()
+    return ok()
+}
+
+fn main() -> Result[void] {
+    let dir = "/tmp/astra-guard-{crypto.token()}"
+    fs.mkdir("{dir}/views")?
+    fs.mkdir("{dir}/m")?
+    fs.write("{dir}/views/page.html", "<script nonce=\"\{\{ csp_nonce \}\}\"></script>")?
+    let site = fn(x: app.App) -> Result[app.App] {
+        var a = build(x)?
+        a.views = "{dir}/views"
+        a.migrations = "{dir}/m"
+        return ok(a)
+    }
+    let url = os.env("TEST_DATABASE_URL").or_else("")
+    if url != "" { clean(url)? }
+    upgrade(if url == "" or url.contains(":memory:") { "sqlite:{dir}/eski.db" } else { url }, "{dir}/m")?
+    if url != "" { clean(url)? }
+    var first = site(app.open("sqlite::memory:")?)?
+    print(first.call("make:migration", []), first.call("routes", []))
+    print(test.run(site, [test.case("qoidalar", rules), test.case("havolalar", links), test.case("sessiyalar", sessions), test.case("totp", codes), test.case("kuzatuv", watch)]))
+
+    // Serverdagi sozlama: migratsiyasiz baza tayyor emas, xato matni ko'rinmaydi.
+    var a = app.open("sqlite::memory:")?
+    a.log = false
+    a.preset("METRICS_TOKEN", "metrika-uchun-token")
+    a = site(a)?
+    let html = {"Accept": "text/html"}
+    let w = a.mount()?
+    print("server", w.call("GET", "/ready", {}, "")?.status)
+    a.call("migrate", [])?
+    print(w.call("GET", "/ready", {}, "")?.status)
+    let boom = w.call("GET", "/boom", html, "")?
+    print(boom.status, has(boom.body, ["ichki", "so''rov izi", "Serverda xato"]))
+    let page = w.call("GET", "/page", html, "")?
+    let nonce = page.body.split("\"")[1]
+    print(nonce.len > 20, page.headers["content-security-policy"].replace(nonce, "N"))
+    let docs = w.call("GET", "/docs", html, "")?
+    print("hujjat", docs.body.split(" nonce=\"").len - 1, has(docs.body, ["<style>", "<script>", "token: posts.read"]))
+    let m = w.call("GET", "/metrics", {"Authorization": "Bearer metrika-uchun-token"}, "")?
+    print(m.status, m.headers["content-type"], has(m.body, ["astra_sql_queries_total ", "astra_queue_jobs 0", "astra_queue_failed 0"]), w.call("GET", "/metrics", {"Authorization": "Bearer metrika-uchun-toke"}, "")?.status)
+    a.db.close()
+    print("baza yopiq", w.call("GET", "/health", {}, "")?.status, w.call("GET", "/ready", {}, "")?.status)
+
+    // Ishlab chiqish rejimi. Haqiqiy xato matni faqat `astra serve` ostida keladi, uni cli.sh tekshiradi.
+    var d = site(app.open("sqlite::memory:")?)?
+    d.dev = true
+    d.call("migrate", [])?
+    let v = d.mount()?
+    let shown = v.call("GET", "/boom", {"Accept": "text/html", "Cookie": "astra=yashirin-kalit", "X-Nom": "<b>"}, "")?
+    print("dev", shown.status, has(shown.body, ["ichki &lt;sir&gt;", "so''rov izi", "yashirin-kalit", "(yashirildi)", "&lt;b&gt;", "<sir>"]))
+    print(v.call("GET", "/many", {}, "")?.body)
+    d.slow_sql = 0
+    d.log_json = true
+    print(d.mount()?.call("GET", "/many", {}, "")?.body)
+    d.preset("METRICS_TOKEN", "qisqa")
+    print(d.mount().is_err())
+
+    for f in ["m", "views"] {
+        for x in fs.list("{dir}/{f}")? { fs.remove("{dir}/{f}/{x}")? }
+        fs.remove("{dir}/{f}")?
+    }
+    for x in fs.list(dir)? { fs.remove("{dir}/{x}")? }
+    return fs.remove(dir)
+}

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Hisob{% end %}
+{% block main %}
+<h1>Hisob</h1>
+<p>{{ me.email }}{% if verified %} <span class="soft">tasdiqlangan</span>{% end %}</p>
+{% if not verified %}
+<form class="card" method="post" action="/account/verify">
+<span>{% if sent %}Xat yuborildi, undagi havolani oching.{% else %}Email hali tasdiqlanmagan.{% end %}</span>
+<button>Tasdiqlash xatini yuborish</button>
+</form>
+{% end %}
+
+<h2>Ikki bosqichli kirish</h2>
+{% if codes %}
+<div class="card">
+<span>Yoqildi. Telefon yo'qolsa, shu zaxira kodlar bilan kirasiz. Ular boshqa ko'rsatilmaydi, hozir saqlab oling:</span>
+<ul>{% for code in codes %}<li><code>{{ code }}</code></li>{% end %}</ul>
+</div>
+{% else if setup %}
+<form class="card" method="post" action="/account/totp/on">
+<span>Telefondagi kod dasturiga (Google Authenticator, Aegis) shu kalitni qo'shing: <code>{{ setup.secret }}</code></span>
+<a href="{{ setup.url }}">Dasturda ochish</a>
+<label>Dasturdagi kod <input name="code" autocomplete="one-time-code" inputmode="numeric" required></label>
+<button>Yoqish</button>
+</form>
+{% else if on %}
+<form class="card" method="post" action="/account/totp/off">
+<span>Yoqilgan. Zaxira kodlar: {{ left }} ta.</span>
+<label>O'chirish uchun kod <input name="code" autocomplete="one-time-code" required>
+{% if errors.code %}<small>{{ errors.code }}</small>{% end %}</label>
+<button>O'chirish</button>
+</form>
+{% else %}
+<form class="card" method="post" action="/account/totp">
+<span>Parolni bilib olgan odam ham telefondagi kodsiz kira olmaydi.</span>
+<button>Yoqish</button>
+</form>
+{% end %}
+
+<h2>Qurilmalar</h2>
+<ul>
+{% for s in sessions %}
+<li>{{ s.agent }} <span class="soft">{{ s.ip }}, {{ s.seen }}</span>
+{% if s.current %}<b>shu qurilma</b>{% else %}
+<form method="post" action="/account/sessions/{{ s.id }}"><button class="link">Chiqarish</button></form>{% end %}</li>
+{% end %}
+</ul>
+{% end %}

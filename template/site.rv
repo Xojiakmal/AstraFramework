@@ -2,6 +2,7 @@
 import astra/app
 import handlers/account
 import handlers/home
+import handlers/profile
 import models/user
 import web
 
@@ -9,6 +10,9 @@ fn build(start: app.App) -> Result[app.App] {
     var a = start
     a.login = "/login"
     a.error_view = "error.html"
+    a.csp = app.CSP
+    a.hsts = 31536000
+    a.watch()
     a.static("/static", "static")
     a.use(me)
     // Serverda ham ochiq bo'lsin desangiz, shartni olib tashlang.
@@ -16,6 +20,7 @@ fn build(start: app.App) -> Result[app.App] {
     a = user.add(a)?
     a = home.add(a)?
     a = account.add(a)?
+    a = profile.add(a)?
     return ok(a)
 }
 

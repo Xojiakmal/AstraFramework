@@ -143,7 +143,7 @@ fn main() -> Result[void] {
     match os.env("TEST_DATABASE_URL") {
         some(url) => {
             let db = sql.open(url)?
-            for t in ["posts", "users", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache"] { db.exec("drop table if exists {t}", [])? }
+            for t in ["posts", "users", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_verified", "astra_totp", "astra_codes", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache"] { db.exec("drop table if exists {t}", [])? }
             db.close()
         }
         none => {}

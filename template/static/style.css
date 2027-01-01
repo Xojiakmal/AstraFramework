@@ -17,3 +17,4 @@ small { color: var(--bad); font-weight: 400; }
 button { font: inherit; font-weight: 600; cursor: pointer; padding: .55rem 1rem; border: 0; border-radius: .4rem; background: var(--main); color: var(--on); }
 button.link { padding: 0; background: none; color: var(--main); font-weight: 400; text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+h2 { font-size: 1.3rem; }

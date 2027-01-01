@@ -11,6 +11,8 @@ import astra/orm
 import astra/queue
 import astra/schedule
 import astra/text
+import astra/totp
+import astra/watch
 import crypto
 import fs
 import json
@@ -34,6 +36,7 @@ struct Ctx {
     _status: int
     _limits: bool
     _docs: List[str]
+    _policies: List[Policy]
 }
 
 // Middleware'lar orasida `web` orqali o'tadigan qism.
@@ -47,6 +50,7 @@ struct State {
     _limits: bool
     // Hujjat: JSON va HTML.
     _docs: List[str]
+    _policies: List[Policy]
 }
 
 fn _ctx(r: web.Req, s: State, status: int) -> Ctx {
@@ -60,7 +64,8 @@ fn _ctx(r: web.Req, s: State, status: int) -> Ctx {
         _user: s._user,
         _status: status,
         _limits: s._limits,
-        _docs: s._docs
+        _docs: s._docs,
+        _policies: s._policies
     )
 }
 
@@ -73,11 +78,12 @@ fn _state(c: Ctx) -> State {
         _users: c._users,
         _user: c._user,
         _limits: c._limits,
-        _docs: c._docs
+        _docs: c._docs,
+        _policies: c._policies
     )
 }
 
-// Kirgan foydalanuvchi raqami. Kirmagan bo'lsa, 401.
+// Kirgan foydalanuvchi raqami. Kirmagan bo'lsa, 401. Cheklangan token bilan avval `scope` chaqiriladi.
 fn Ctx.user(self) -> Result[int] {
     if self._user > 0 { return ok(self._user) }
     return auth.user(self.db, self._users, self.req)
@@ -96,6 +102,48 @@ fn Ctx.need(self, role: str) -> Result[void] {
     if auth.has_role(self.db, self.user()?, role)? { return ok() }
     return web.fail(403, "Bu amalga ruxsat yo'q")
 }
+
+// Foydalanuvchi raqami, tokeni cheklangan bo'lsa, doirasida shu ish bor: `c.scope("posts.read")?`. Bo'lmasa, 403.
+fn Ctx.scope(self, name: str) -> Result[int] { return auth.scope(self.db, self._users, self.req, name) }
+
+fn Ctx._rule(self, name: str, data: json.Json) -> Result[bool] {
+    for p in self._policies {
+        if p.name == name {
+            let run = p._run
+            return run(self, data)
+        }
+    }
+    return err("`{name}` ruxsati `a.policy` bilan yozilmagan")
+}
+
+// Shu yozuvga ruxsat bormi: `c.may("post.edit", post)?`. Kirmagan bo'lsa 401, ruxsat yo'q bo'lsa 403.
+fn Ctx.may(self, name: str, data: json.Json) -> Result[void] {
+    let _ = self.user()?
+    return if self._rule(name, data)? { ok() } else { web.fail(403, "Bu amalga ruxsat yo'q") }
+}
+
+// Xuddi shu savol, javobi `bool`: shablonda tugmani ko'rsatish uchun.
+fn Ctx.can_do(self, name: str, data: json.Json) -> Result[bool] {
+    match self.user() {
+        ok(_) => return self._rule(name, data)
+        err(e) => return if e.code == 401 { ok(false) } else { err(e) }
+    }
+}
+
+// Telefondagi yoki zaxira kod to'g'rimi. Bitta odamga soatiga 10 ta urinish.
+fn Ctx.second(self, user: int, code: str) -> Result[bool] {
+    self.allow_to("astra-code", "{user}", 10, 3600)?
+    return totp.check(self.db, self._env, user, code)
+}
+
+// Muddatli imzolangan havola: `c.sign("/hisobot/7", 3600)?`. Handler'da `c.signed()?` tekshiradi.
+fn Ctx.sign(self, url: str, seconds: int) -> Result[str] { return auth.sign(self._env, url, seconds) }
+
+// So'rov manzili `sign` bergan havolami. Buzilgan yoki eskirgan bo'lsa, 403.
+fn Ctx.signed(self) -> Result[void] { return auth.signed(self._env, self.req) }
+
+// Ikki bosqichli kirish (`astra/totp`) va boshqa modullar uchun sozlamalar.
+fn Ctx.settings(self) -> env.Env { return self._env }
 
 // Sessiya ochadi: avval `attempt` yoki boshqa tekshiruvdan o'tgan bo'lsin.
 fn Ctx.login(self, user: int, inout rep: web.Reply) -> Result[void] { return auth.login(self.db, self.req, user, &rep) }
@@ -138,8 +186,12 @@ fn Ctx.attempt(self, table: str, col: str, login: str, password: str) -> Result[
     return auth.attempt(self.db, table, col, login, password)
 }
 
-// Shablon: `vars` va `data` birga beriladi, bir xil nomda `data` ustun.
-fn Ctx.page(self, name: str, data: json.Json) -> Result[web.Reply] { return web.page(200, name, _merge(self.vars, data)) }
+// Shablon: `vars` va `data` birga beriladi, bir xil nomda `data` ustun. Sahifa ichidagi skriptga `<script nonce="{{ csp_nonce }}">` yoziladi.
+fn Ctx.page(self, name: str, data: json.Json) -> Result[web.Reply] {
+    var vars = self.vars
+    vars["csp_nonce"] = web.nonce()
+    return web.page(200, name, _merge(vars, data))
+}
 
 // Forma sahifasi: shablonga `old` (yozilgan qiymatlar) va `errors` (maydon xatolari, `check.errors`) beriladi.
 // Xato bo'lsa, javob kodi 422.
@@ -178,6 +230,11 @@ fn Ctx.mail(self, m: mail.Letter) -> Result[void] { return mail.send(self.db, m)
 
 // ---- Ilova ----
 
+struct Policy {
+    name: str
+    _run: fn(Ctx, json.Json) -> Result[bool]
+}
+
 struct Route {
     method: str
     path: str
@@ -187,6 +244,8 @@ struct Route {
     // Kirish kerakmi va qaysi rollar.
     user: bool
     roles: List[str]
+    // Cheklangan tokenda bo'lishi kerak bo'lgan ishlar.
+    scopes: List[str]
     query: Option[json.Type]
     input: Option[json.Type]
     output: Option[json.Type]
@@ -209,6 +268,9 @@ struct Command {
 // DATABASE_URL berilmaganda ishlatiladigan baza.
 let DATABASE = "sqlite:app.db"
 
+// Sahifada faqat saytning o'z fayllari va `csp_nonce` li skript ishlaydi: `a.csp = app.CSP`.
+let CSP = "default-src 'self'; script-src 'self' 'nonce'; style-src 'self' 'nonce'; img-src 'self' data: https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+
 struct App {
     db: sql.Db
     url: str
@@ -224,6 +286,14 @@ struct App {
     zone: int
     max_body: int
     log: bool
+    // Har log qatori JSON: `.env` da LOG=json.
+    log_json: bool
+    // Shuncha millisekunddan uzoq SQL logga yoziladi. 0: yozilmaydi.
+    slow_sql: int
+    // Content-Security-Policy, tayyori `app.CSP`. Bo'sh: yuborilmaydi.
+    csp: str
+    // HTTPS'da brauzer shuncha soniya HTTP bilan kirmaydi. 0: yuborilmaydi.
+    hsts: int
     cors: List[str]
     proxies: List[str]
     // Shablonlar papkasi, bo'lmasa ishlatilmaydi.
@@ -245,6 +315,7 @@ struct App {
     _prefix: str
     _user: bool
     _roles: List[str]
+    _scopes: List[str]
     _routes: List[Route]
     _sockets: List[Socket]
     _statics: List[Static]
@@ -254,6 +325,8 @@ struct App {
     _docs_at: str
     _jobs: List[queue.Handler]
     _tasks: List[schedule.Task]
+    _policies: List[Policy]
+    _watch: bool
     _wrong: str
 }
 
@@ -267,6 +340,8 @@ fn open(url: str) -> Result[App] {
     let db = sql.open_with(at, e.number("DATABASE_POOL", 0)?)?
     let kept = e.get_or("CACHE", "memory")
     if kept != "memory" and kept != "database" { return err("CACHE `memory` yoki `database` bo'lsin: {kept}") }
+    let log = e.get_or("LOG", "text")
+    if log != "text" and log != "json" { return err("LOG `text` yoki `json` bo'lsin: {log}") }
     return ok(App(
         db: db,
         url: at,
@@ -278,6 +353,10 @@ fn open(url: str) -> Result[App] {
         zone: e.number("ZONE", 0)?,
         max_body: 10 * 1024 * 1024,
         log: true,
+        log_json: log == "json",
+        slow_sql: 500,
+        csp: "",
+        hsts: 0,
         cors: [],
         proxies: ["127.0.0.1", "::1"],
         views: "templates",
@@ -292,6 +371,7 @@ fn open(url: str) -> Result[App] {
         _prefix: "",
         _user: false,
         _roles: [],
+        _scopes: [],
         _routes: [],
         _sockets: [],
         _statics: [],
@@ -301,12 +381,16 @@ fn open(url: str) -> Result[App] {
         _docs_at: "",
         _jobs: [],
         _tasks: [],
+        _policies: [],
+        _watch: false,
         _wrong: ""
     ))
 }
 
 // Muhit o'zgaruvchisi, bo'lmasa `.env` dagi qiymat.
 fn App.env(self, name: str) -> Result[str] { return self._env.get(name) }
+
+fn App.settings(self) -> env.Env { return self._env }
 
 // Muhitda ham, `.env` da ham yo'q sozlamaning qiymati.
 fn App.preset(inout self, name: str, value: str) { self._env.preset(name, value) }
@@ -338,6 +422,7 @@ fn App._add(inout self, method: str, path: str, query: Option[json.Type], input:
         about: "",
         user: false,
         roles: [],
+        scopes: [],
         query: query,
         input: input,
         output: output,
@@ -472,6 +557,31 @@ fn App.need(inout self, role: str) {
     self._roles.push(role)
 }
 
+// Guruh yo'llari faqat kirganlar uchun, cheklangan token esa doirasida shu ish bo'lsagina o'tadi.
+fn App.need_scope(inout self, name: str) {
+    self.need_user()
+    self._scopes.push(name)
+}
+
+// Yozuvga ruxsat qoidasi: `a.policy("post.edit", fn(c: app.Ctx, p: Post) -> Result[bool] { return ok(p.user_id == c.user()?) })`.
+fn App.policy[T: Json](inout self, name: str, f: fn(Ctx, T) -> Result[bool]) {
+    self._law(Policy(name: name, _run: fn(c: Ctx, data: json.Json) -> Result[bool] {
+        let x: T = data.to()?
+        return f(c, x)
+    }))
+}
+
+fn App._law(inout self, p: Policy) {
+    for x in self._policies {
+        if x.name == p.name { self._note("ruxsat nomi takrorlangan: {p.name}") }
+    }
+    self._policies.push(p)
+}
+
+// Kuzatuv: `/health` (dastur ishlayapti), `/ready` (baza va migratsiyalar tayyor), `/metrics` (Prometheus).
+// Oxirgisi METRICS_TOKEN berilganda va faqat `Authorization: Bearer` bilan ochiladi.
+fn App.watch(inout self) { self._watch = true }
+
 // Bir xil boshlanadigan yo'llar: `a.group("/api", api.routes)?`, bunda `fn routes(g: app.App) -> Result[app.App]`.
 fn App.group(inout self, prefix: str, build: fn(App) -> Result[App]) -> Result[void] {
     if not prefix.starts_with("/") or prefix.ends_with("/") { return err("guruh manzili `/api` ko'rinishida bo'lsin: {prefix}") }
@@ -479,6 +589,7 @@ fn App.group(inout self, prefix: str, build: fn(App) -> Result[App]) -> Result[v
     g._prefix = "{self._prefix}{prefix}"
     g._user = false
     g._roles = []
+    g._scopes = []
     g._routes = []
     g._sockets = []
     g._statics = []
@@ -487,12 +598,15 @@ fn App.group(inout self, prefix: str, build: fn(App) -> Result[App]) -> Result[v
     g._commands = []
     g._jobs = []
     g._tasks = []
+    g._policies = []
+    g._watch = false
     let done = build(g)?
     if done._wrong != "" { self._note(done._wrong) }
     for r in done._routes {
         var x = r
         x.user = r.user or done._user
         x.roles = done._roles + r.roles
+        x.scopes = done._scopes + r.scopes
         x._run = _guarded(done, r._run)
         self._routes.push(x)
     }
@@ -501,9 +615,10 @@ fn App.group(inout self, prefix: str, build: fn(App) -> Result[App]) -> Result[v
         let run = s._run
         let need = done._user
         let roles = done._roles
+        let scopes = done._scopes
         self._sockets.push(Socket(path: s.path, _run: fn(c: Ctx, w: web.Socket) -> Result[void] {
             // `c` o'zgarmay uzatiladi: ulanish davomida `c.user()` chiqib ketganni darhol biladi.
-            if need { let _ = _allowed(c, roles)? }
+            if need { let _ = _allowed(c, roles, scopes)? }
             return run(c, w)
         }))
     }
@@ -516,12 +631,15 @@ fn App.group(inout self, prefix: str, build: fn(App) -> Result[App]) -> Result[v
     for j in done._jobs { self._handle(j.name, j.run) }
     if done._docs_at != "" { self._docs_at = done._docs_at }
     self._tasks = self._tasks + done._tasks
+    for p in done._policies { self._law(p) }
+    if done._watch { self._note("`watch` guruhdan tashqarida chaqiriladi") }
     return ok()
 }
 
-fn _allowed(c: Ctx, roles: List[str]) -> Result[Ctx] {
+fn _allowed(c: Ctx, roles: List[str], scopes: List[str]) -> Result[Ctx] {
     var x = c
-    x._user = c.user()?
+    for s in scopes { x._user = c.scope(s)? }
+    x._user = x.user()?
     for r in roles { x.need(r)? }
     return ok(x)
 }
@@ -533,7 +651,8 @@ fn _guarded(g: App, last: fn(Ctx) -> Result[web.Reply]) -> fn(Ctx) -> Result[web
     if not g._user { return run }
     let inner = run
     let roles = g._roles
-    return fn(c: Ctx) -> Result[web.Reply] { return inner(_allowed(c, roles)?) }
+    let scopes = g._scopes
+    return fn(c: Ctx) -> Result[web.Reply] { return inner(_allowed(c, roles, scopes)?) }
 }
 
 fn _wrap(f: fn(Ctx, fn(Ctx) -> Result[web.Reply]) -> Result[web.Reply], next: fn(Ctx) -> Result[web.Reply]) -> fn(Ctx) -> Result[web.Reply] {
@@ -578,7 +697,11 @@ fn App.schedule(inout self, name: str, cron: str, f: fn(queue.Job) -> Result[voi
 
 // API hujjati: `a.docs("/docs")` sahifani, `/docs/openapi.json` esa OpenAPI faylini beradi. Yopiq guruhda faqat ruxsati borlarga.
 fn App.docs(inout self, path: str) {
-    self.page(path, fn(c: Ctx) -> Result[web.Reply] { return web.html(200, c._docs[1]) })
+    self.page(path, fn(c: Ctx) -> Result[web.Reply] {
+        // Ilova matnlari ekranlangan, bu ikki teg faqat sahifaning o'ziniki.
+        let mark = " nonce=\"{web.nonce()}\">"
+        return web.html(200, c._docs[1].replace("<style>", "<style{mark}").replace("<script>", "<script{mark}"))
+    })
     let at = "{self._prefix}{path}/openapi.json"
     self.page("{path}/openapi.json", fn(c: Ctx) -> Result[web.Reply] {
         var rep = web.text(200, c._docs[0])?
@@ -621,9 +744,9 @@ fn _error(r: web.Req, code: int, message: str, login: str, view: str) -> Result[
     if code == 401 and login != "" and r.method == "GET" and r.path != login {
         return web.redirect("{login}?next={text.escape(r.url())}")
     }
-    if view != "" { return web.page(code, view, {"code": code, "error": short, "fields": fields}) }
+    if view != "" { return web.page(code, view, {"code": code, "error": short, "fields": fields, "csp_nonce": web.nonce()}) }
     let style = "body\{font:18px/1.5 system-ui,sans-serif;max-width:40rem;margin:15vh auto;padding:0 1rem\}h1\{font-size:4rem;margin:0\}p\{white-space:pre-wrap\}"
-    return web.html(code, "<!doctype html><html lang=\"uz\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{code}</title><style>{style}</style><h1>{code}</h1><p>{text.html(message)}</p></html>")
+    return web.html(code, "<!doctype html><html lang=\"uz\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{code}</title><style nonce=\"{web.nonce()}\">{style}</style><h1>{code}</h1><p>{text.html(message)}</p></html>")
 }
 
 // ---- Ishga tushirish ----
@@ -639,6 +762,7 @@ fn App._docs(self) -> List[str] {
             about: r.about,
             user: r.user,
             roles: r.roles,
+            scopes: r.scopes,
             query: r.query,
             input: r.input,
             output: r.output
@@ -658,7 +782,8 @@ fn App.mount(self) -> Result[web.App[State]] {
         _users: self.users,
         _user: 0,
         _limits: self.limits,
-        _docs: self._docs()
+        _docs: self._docs(),
+        _policies: self._policies
     ))
     w.host = self.host
     if self.workers > 0 { w.workers = self.workers }
@@ -666,9 +791,29 @@ fn App.mount(self) -> Result[web.App[State]] {
     w.log = self.log
     w.cors = self.cors
     w.proxies = self.proxies
+    w.log_json = self.log_json
+    w.csp = self.csp
+    w.hsts = self.hsts
     if fs.is_dir(self.views) { w.templates(self.views)? }
+    let dev = self.dev
+    let log = self.log
+    let as_json = self.log_json
+    let slow = self.slow_sql
+    // Xato bo'lsa, yozilganlarini `on_error` oladi.
+    if dev or slow > 0 {
+        w.use(fn(r: web.Req, s: State, next: web.Next[State]) -> Result[web.Reply] {
+            sql.watch(if dev { 0.0 } else { float(slow) })
+            let rep = next.run(r, s)?
+            let seen = sql.seen()
+            if log and seen.len > 0 { watch.slow(seen, slow, dev, as_json, r.path) }
+            return ok(rep)
+        })
+    }
+    let watched = self._watch
+    if watched { self._watches(&w)? }
     for f in self._uses {
         w.use(fn(r: web.Req, s: State, next: web.Next[State]) -> Result[web.Reply] {
+            if watched and watch.own(r.path) { return next.run(r, s) }
             return _known(f(_ctx(r, s, 200), fn(c: Ctx) -> Result[web.Reply] { return next.run(c.req, _state(c)) }))
         })
     }
@@ -691,8 +836,44 @@ fn App.mount(self) -> Result[web.App[State]] {
     for x in self._statics { w.static(x.prefix, x.dir)? }
     let login = self.login
     let view = self.error_view
-    w.on_error(fn(r: web.Req, s: State, code: int, text: str) -> Result[web.Reply] { return _error(r, code, text, login, view) })
+    w.on_error(fn(r: web.Req, s: State, code: int, text: str) -> Result[web.Reply] {
+        if dev or slow > 0 {
+            let seen = sql.seen()
+            if log and seen.len > 0 { watch.slow(seen, slow, dev, as_json, r.path) }
+            // Xato matnida sir bo'lishi mumkin: uni tarmoqdagi boshqa qurilma ham ko'rmasin.
+            if dev and code == 500 {
+                if r.ip != "127.0.0.1" and r.ip != "::1" { return _error(r, code, "Serverda xato yuz berdi", login, view) }
+                if r.header("accept").or_else("").contains("text/html") { return watch.page(r, text, seen) }
+            }
+        }
+        return _error(r, code, text, login, view)
+    })
     return ok(w)
+}
+
+fn App._watches(self, inout w: web.App[State]) -> Result[void] {
+    let a = self
+    let key = self._env.get_or("METRICS_TOKEN", "")
+    if key != "" and key.len < 16 { return err("METRICS_TOKEN kamida 16 belgi bo'lsin") }
+    w.metrics = key != ""
+    w.get("/health", fn(r: web.Req, s: State) -> Result[web.Reply] { return web.text(200, "ok") })
+    w.get("/ready", fn(r: web.Req, s: State) -> Result[web.Reply] {
+        match a._waiting() {
+            ok(n) => {
+                if n == 0 { return web.text(200, "ok") }
+                watch.say(a.log_json, "tayyor emas", {"migrations": n})
+            }
+            err(e) => watch.say(a.log_json, "tayyor emas", {"error": e.message})
+        }
+        return web.text(503, "tayyor emas")
+    })
+    w.get("/metrics", fn(r: web.Req, s: State) -> Result[web.Reply] {
+        if key == "" or not crypto.equal(r.header("authorization").or_else(""), "Bearer {key}") { return web.fail(404, "Sahifa topilmadi") }
+        var rep = web.text(200, watch.metrics(s._db))?
+        rep.headers["Content-Type"] = "text/plain; version=0.0.4; charset=utf-8"
+        return ok(rep)
+    })
+    return ok()
 }
 
 // Serverni yoqadi va to'xtatilguncha kutadi.
@@ -819,7 +1000,7 @@ fn App.call(self, name: str, rest: List[str]) -> Result[void] {
         }
         "make:migration" => return self._make(rest)
         "routes" => {
-            for r in self._routes { print("{r.method}{" ".repeat(6 - r.method.len)} {r.path}{if r.roles.len > 0 { "  [{r.roles.join(", ")}]" } else if r.user { "  [kirgan]" } else { "" }}{if r.about == "" { "" } else { "  {r.about}" }}") }
+            for r in self._routes { print("{r.method}{" ".repeat(6 - r.method.len)} {r.path}{if r.roles.len > 0 { "  [{r.roles.join(", ")}]" } else if r.user { "  [kirgan]" } else { "" }}{if r.scopes.len > 0 { "  <{r.scopes.join(", ")}>" } else { "" }}{if r.about == "" { "" } else { "  {r.about}" }}") }
             for s in self._sockets { print("WS     {s.path}") }
             return ok()
         }

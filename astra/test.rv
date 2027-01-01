@@ -40,6 +40,7 @@ fn run(build: fn(app.App) -> Result[app.App], cases: List[Case]) -> Result[void]
     start.limits = false
     // Yangi nusxada va CI'da `.env` yo'q.
     start.preset("APP_URL", "http://localhost")
+    start.preset("APP_KEY", "faqat-testlar-uchun-kalit-0123456789")
     let a = build(start)?
     let w = a.mount()?
     if migrate.drift(a.migrations, a.models()) { return err("modellar migratsiyalardan farq qiladi, avval `make:migration` ni bajaring") }

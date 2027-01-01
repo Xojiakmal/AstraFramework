@@ -1,0 +1,73 @@
+xato: GET /may/yoq: `yoq` ruxsati `a.policy` bilan yozilmagan
+yangilash false
+true {"user_id":5,"agent":"","ip":""} [Token(id: 1, name: "eski", at: 1, until: 0, scopes: "")]
++ TMP/m/0001_create_users.json
+  users jadvali yaratiladi
+GET    /edit/:owner
+GET    /may/:name
+GET    /me
+GET    /file/:name
+GET    /boom
+GET    /page
+GET    /many
+GET    /api/posts  [kirgan]  <posts.read>
+GET    /api/write  [kirgan]  <posts.read>
+GET    /docs
+GET    /docs/openapi.json
+ok ok
+qoida 401 200 403 403 500
+doira 200 200 200 200
+doira 200 200 200 200
+doira 200 403 401 401
+doira 403 403 401 401
+doira 401 401 401 401
+posts.read true true
++ qoidalar
+imzo 200 403 403 403 403 403
+imzo 200 403 403 403 403 403
+imzo 200 403 403 403 403 403
+eskirgan 403 true
+err(Error(message: "APP_KEY berilmagan yoki 32 belgidan qisqa, `astra key` buyrug'i yangisini yozadi"))
++ havolalar
+sessiya false false false true
+email true false false
++ sessiyalar
+94287082
+07081804
+14050471
+89005924
+69279037
+65353130
+287082
+32 otpauth://totp/Astra:a%40a.uz?secret=KALIT&issuer=Astra false false
+err(Error(message: "Kod noto'g'ri yoki eskirgan", code: 422))
+yoqildi true 10 11 true true
+kod false true false false false
+zaxira false true false 9
+ko'chirilgan true
+false
++ totp
+kuzatuv ok 200 404 404
+200 418
++ kuzatuv
+5 ta o'tdi, 0 ta yiqildi
+ok
+tayyor emas migrations=2 id=ID
+xato: GET /boom: ichki <sir>
+server 503
++ 0001_create_users
+200
+500 false false true
+true default-src 'self'; script-src 'self' 'nonce-N'; style-src 'self' 'nonce-N'; img-src 'self' data: https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+hujjat 2 false false true
+200 text/plain; version=0.0.4; charset=utf-8 true true true 404
+tayyor emas error=sql: baza yopilgan id=ID
+xato: GET /boom: ichki <sir>
+baza yopiq 200 503
++ 0001_create_users
+dev 500 false true false true true false
+takroriy SQL times=12 path=/many sql=select "id","email" from "users" where ("users"."id" = ?) limit 1 id=ID
+1
+{"times":12,"path":"/many","sql":"select \"id\",\"email\" from \"users\" where (\"users\".\"id\" = ?) limit 1","event":"takroriy SQL","id":"ID"}
+1
+true

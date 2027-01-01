@@ -20,6 +20,7 @@ fn _help() -> Result[void] {
         "  astra work                      navbat va jadval ishchisi",
         "  astra schedule | routes | failed | retry | forget",
         "  astra build [-o FAYL]           serverga qo'yiladigan bitta dastur",
+        "  astra key                       .env ga APP_KEY yozish",
         "  astra update [--force]          loyihadagi framework'ni o'rnatilgan versiyaga yangilash",
         "",
         "make:model maydonlari: NOM:TUR[:null][:unique][:index]",
@@ -32,7 +33,7 @@ fn _help() -> Result[void] {
 let _KEYWORDS = "fn struct enum let var if else while for in match return break continue and or not true false inout self import extern spawn ok err some none print input args str int float bool min max channel panic"
 
 // Standart va Astra modullari hamda tayyor fayllardagi nomlar: loyiha moduli ular bilan to'qnashmasin.
-let _TAKEN = "fs os json http sqlite sql crypto web memo smtp again app auth cache check date env mail migrate openapi orm queue schedule test text main site build me index show create update delete add run push table data start"
+let _TAKEN = "fs os json http sqlite sql crypto web memo smtp again app auth cache check date env mail migrate openapi orm queue schedule test text totp watch main site build me index show create update delete add run push table data start"
 
 fn _raven() -> str { return os.env("RAVEN").or_else("raven") }
 
@@ -121,10 +122,28 @@ fn _new(rest: List[str]) -> Result[void] {
     _seal("{dir}/vendor/astra")?
     let settings = fs.read("{dir}/.env.example")?.replace("APP_NAME=Astra\n", "APP_NAME={name}\n")
     fs.write("{dir}/.env.example", settings)?
-    fs.write("{dir}/.env", settings)?
+    fs.write("{dir}/.env", settings.replace("\nAPP_KEY=\n", "\nAPP_KEY={crypto.random(32).hex()}\n"))?
     print("+ {dir}")
     _sh("cd \"$1\" && \"$2\" --debug main.rv migrate", [dir, _raven()])?
     print("\nTayyor. Endi:\n  cd {dir}\n  astra serve\nva brauzerda http://localhost:8000")
+    return ok()
+}
+
+// `.env` ga imzo va shifr kalitini yozadi. Borini almashtirmaydi: eski imzo va kodlar o'lib qolardi.
+fn _key() -> Result[void] {
+    let old = if fs.exists(".env") { fs.read(".env")? } else { "" }
+    var lines: List[str] = []
+    var done = false
+    for l in old.split("\n") {
+        if l.trim().starts_with("APP_KEY=") or l.trim().starts_with("export APP_KEY=") {
+            if l.trim() != "APP_KEY=" { return err("APP_KEY allaqachon bor") }
+            lines.push("APP_KEY={crypto.random(32).hex()}")
+            done = true
+        } else { lines.push(l) }
+    }
+    if not done { lines.insert(0, "APP_KEY={crypto.random(32).hex()}") }
+    fs.write(".env", lines.join("\n"))?
+    print("+ .env: APP_KEY")
     return ok()
 }
 
@@ -475,6 +494,7 @@ fn main() -> Result[void] {
         "make:model" => return _model(rest)
         "make:handler" => return _handler(rest)
         "make:job" => return _job(rest)
+        "key" => return _key()
         "update" => return _update(rest)
         "test" => return os.exec(_raven(), ["--debug", "tests/main.rv"] + rest)
         "serve" => return os.exec(_raven(), ["run", "--watch", "main.rv", "serve"] + rest)

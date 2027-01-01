@@ -9,6 +9,7 @@ struct Op {
     about: str
     user: bool
     roles: List[str]
+    scopes: List[str]
     query: Option[json.Type]
     input: Option[json.Type]
     output: Option[json.Type]
@@ -145,7 +146,7 @@ fn spec(name: str, ops: List[Op]) -> str {
         }
         if o.query.is_some() or o.input.is_some() { answers["422"] = bad("Ma'lumotlar noto'g'ri") }
         if o.user { answers["401"] = bad("Kirilmagan") }
-        if o.roles.len > 0 { answers["403"] = bad("Ruxsat yo'q: {o.roles.join(", ")}") }
+        if o.roles.len + o.scopes.len > 0 { answers["403"] = bad("Ruxsat yo'q: {(o.roles + o.scopes).join(", ")}") }
         answers["default"] = bad("Xato")
         var op: Map[str, json.Json] = {"responses": answers}
         if o.about != "" { op["summary"] = o.about }
@@ -250,7 +251,8 @@ fn page(name: str, ops: List[Op], file: str) -> str {
             none => if o.status == 204 { "<p>Qaytadi: 204</p>" } else { "" }
         }
         let who = if o.roles.len > 0 { " <small>rol: {text.html(o.roles.join(", "))}</small>" } else if o.user { " <small>kirganlar uchun</small>" } else { "" }
-        out += "<details><summary><b>{o.method}</b> <code>{text.html(_path(o.path))}</code> {text.html(o.about)}{who}</summary><form data-method=\"{o.method}\" data-path=\"{text.html(_path(o.path))}\">{sent}{got}{_inputs("path", _params(o.path))}{_inputs("query", names)}{body}<button>Yuborish</button><output></output></form></details>"
+        let scope = if o.scopes.len > 0 { " <small>token: {text.html(o.scopes.join(", "))}</small>" } else { "" }
+        out += "<details><summary><b>{o.method}</b> <code>{text.html(_path(o.path))}</code> {text.html(o.about)}{who}{scope}</summary><form data-method=\"{o.method}\" data-path=\"{text.html(_path(o.path))}\">{sent}{got}{_inputs("path", _params(o.path))}{_inputs("query", names)}{body}<button>Yuborish</button><output></output></form></details>"
     }
     return "<!doctype html><html lang=\"uz\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{text.html(name)} API</title><style>{_STYLE}</style><h1>{text.html(name)} API</h1><p><a href=\"{text.html(file)}\">OpenAPI fayli</a></p><label>Token (shart emas, kirgan bo'lsangiz cookie ishlatiladi) <input id=\"token\" type=\"password\" autocomplete=\"off\"></label>{out}<script>{_SCRIPT}</script></html>"
 }

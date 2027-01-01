@@ -29,7 +29,8 @@ Shu bitta funksiya JSON yoki formani o'qiydi, tekshiradi, bazaga yozadi, javob q
 - Yo'llar, middleware, shablonlar, formalar, WebSocket
 - ORM: SQLite, PostgreSQL, MySQL/MariaDB, yashirin so'rovlarsiz
 - Struct'dan o'zi yoziladigan migratsiyalar
-- Ro'yxatdan o'tish, kirish, parolni tiklash, API kalitlari, rollar
+- Ro'yxatdan o'tish, ikki bosqichli kirish, parolni tiklash, API kalitlari, rollar va ruxsat qoidalari
+- CSP, imzolangan havolalar, `/health`, `/ready`, Prometheus metrikalari, sekin SQL logi
 - Navbat, takrorlanadigan ishlar, email, kesh
 - OpenAPI hujjati va sinab ko'rish sahifasi
 - Tarmoqsiz, tranzaksiyadagi testlar

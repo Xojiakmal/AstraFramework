@@ -1,6 +1,9 @@
 // Kirish, API tokenlar, parollar va rollar. Jadvallarini `migrate` yaratadi.
 // Parol foydalanuvchi jadvalida emas, alohida turadi: struct JSON'ga yozilganda sizib chiqmaydi.
+import astra/env
 import astra/orm
+import astra/text
+import bytes
 import crypto
 import json
 import sql
@@ -16,9 +19,12 @@ let _DUMMY = "astra-hech-kimning-paroli"
 // Bitta so'rovda egasi bir marta qidiriladi, natijasi `web.keep` da shu nom bilan turadi.
 let _USER = "astra-user"
 
+// Shu so'rovda cheklangan tokenning doirasi tekshirilgan.
+let _SCOPE = "astra-scope"
+
 fn _roles_key(user: int) -> str { return "astra-roles {user}" }
 
-struct Seen { user_id: int, seen: int }
+struct Seen { user_id: int, seen: int, scopes: str }
 
 struct Hash { user_id: int, hash: str }
 
@@ -32,6 +38,19 @@ struct Token {
     at: int
     // 0: muddatsiz.
     until: int
+    // Vergul bilan. Bo'sh: hamma narsaga ruxsat.
+    scopes: str
+}
+
+// Ochiq sessiya: odam qaysi qurilmalardan kirganini ko'radi.
+struct Session {
+    id: str
+    // Brauzer nomi va kirgan paytdagi manzil.
+    agent: str
+    ip: str
+    seen: int
+    // Shu so'rov yuborilgan sessiya.
+    current: bool
 }
 
 // `__Host-` cookie'ni faqat shu saytning o'zi HTTPS orqali qo'ya oladi.
@@ -43,11 +62,23 @@ fn _session(r: web.Req) -> str {
 }
 
 // Sessiya ochadi va cookie'ga yoziladigan kalitni qaytaradi.
-fn open(db: sql.Db, user: int) -> Result[str] {
+fn open(db: sql.Db, user: int) -> Result[str] { return _open(db, user, "", "") }
+
+// Brauzer nomini istagan odam istagancha yozadi: bazaga faqat oddiy belgilar tushadi.
+fn _plain(text: str, most: int) -> str {
+    var out = ""
+    for i in 0..min(text.len, most) {
+        let c = text.byte(i)
+        out += if c >= 32 and c < 127 { text.slice(i, i + 1) } else { "?" }
+    }
+    return out
+}
+
+fn _open(db: sql.Db, user: int, agent: str, ip: str) -> Result[str] {
     let now = orm.now()
     db.exec("delete from astra_sessions where user_id = ? and (until <= ? or seen <= ?)", [user, now, now - _IDLE])?
     let token = crypto.token()
-    db.exec("insert into astra_sessions(token, user_id, seen, until) values(?, ?, ?, ?)", [crypto.sha256(token), user, now, now + _DAYS * 86400])?
+    db.exec("insert into astra_sessions(token, user_id, seen, until, agent, ip) values(?, ?, ?, ?, ?, ?)", [crypto.sha256(token), user, now, now + _DAYS * 86400, agent, ip])?
     return ok(token)
 }
 
@@ -56,7 +87,7 @@ fn login(db: sql.Db, r: web.Req, user: int, inout rep: web.Reply) -> Result[void
     let old = _session(r)
     if old != "" { db.exec("delete from astra_sessions where token = ?", [old])? }
     web.drop(_USER)
-    rep.cookie(_cookie_name(r), open(db, user)?, _DAYS)
+    rep.cookie(_cookie_name(r), _open(db, user, _plain(r.header("user-agent").or_else(""), 255), _plain(r.ip, 64))?, _DAYS)
     return ok()
 }
 
@@ -75,6 +106,30 @@ fn logout_all(db: sql.Db, user: int) -> Result[void] {
     return ok()
 }
 
+// Ochiq sessiyalar, oxirgi ishlatilgani birinchi.
+fn sessions(db: sql.Db, r: web.Req, user: int) -> Result[List[Session]] {
+    let now = orm.now()
+    let mine = _session(r)
+    var out: List[Session] = []
+    for s in db.query("select token, agent, ip, seen from astra_sessions where user_id = ? and until > ? and seen > ? order by seen desc, token", [user, now, now - _IDLE])? {
+        let token = s.get("token").as_str().or_else("")
+        out.push(Session(
+            id: token.slice(0, 16),
+            agent: s.get("agent").as_str().or_else(""),
+            ip: s.get("ip").as_str().or_else(""),
+            seen: s.get("seen").as_int().or_else(0),
+            current: token == mine
+        ))
+    }
+    return ok(out)
+}
+
+// Bitta qurilmadan chiqaradi. Yopilgan bo'lsa, true. Birovning sessiyasiga tegmaydi.
+fn close_session(db: sql.Db, user: int, id: str) -> Result[bool] {
+    web.drop(_USER)
+    return ok(db.exec("delete from astra_sessions where user_id = ? and substr(token, 1, 16) = ?", [user, id])? > 0)
+}
+
 // Muddati o'tgan sessiya va tokenlarni o'chiradi.
 fn clean(db: sql.Db) -> Result[void] {
     let now = orm.now()
@@ -86,39 +141,54 @@ fn clean(db: sql.Db) -> Result[void] {
 
 // So'rov egasining raqami: `Authorization: Bearer ...` yoki sessiya cookie'si bo'yicha. Kirmagan bo'lsa, 401.
 // `table`: foydalanuvchilar jadvali, undan o'chirilgan odamning sessiya va tokeni ham ishlamaydi. Bo'sh bo'lsa, tekshirilmaydi.
+// Cheklangan token bilan avval `scope` chaqirilmagan bo'lsa ham 401: unutilgan tekshiruv ruxsat bermaydi.
 fn user(db: sql.Db, table: str, r: web.Req) -> Result[int] {
-    let head = "{table} "
+    let w = _who(db, table, r)?
+    if w.scopes != "" and web.kept(_SCOPE).is_none() { return web.fail(401, "Bu token faqat shu ishlar uchun: {w.scopes}") }
+    return ok(w.user_id)
+}
+
+// So'rov egasi, tokeni cheklangan bo'lsa, doirasida `name` ham bor. Sessiya va to'liq tokenga hamma narsa ochiq.
+fn scope(db: sql.Db, table: str, r: web.Req, name: str) -> Result[int] {
+    let w = _who(db, table, r)?
+    if w.scopes != "" and not w.scopes.split(",").contains(name) { return web.fail(403, "Tokenda `{name}` ruxsati yo'q") }
+    web.keep(_SCOPE, "1")
+    return ok(w.user_id)
+}
+
+fn _who(db: sql.Db, table: str, r: web.Req) -> Result[Seen] {
     match web.kept(_USER) {
         some(s) => {
-            if s.starts_with(head) { return ok(s.slice(head.len, s.len).to_int().or_else(0)) }
+            let p = s.split(" ")
+            if p[0] == table { return ok(Seen(user_id: p[1].to_int().or_else(0), seen: 0, scopes: p[2])) }
         }
         none => {}
     }
-    let id = _find(db, table, r)?
-    web.keep(_USER, "{head}{id}")
-    return ok(id)
+    let w = _find(db, table, r)?
+    web.keep(_USER, "{table} {w.user_id} {w.scopes}")
+    return ok(w)
 }
 
-fn _find(db: sql.Db, table: str, r: web.Req) -> Result[int] {
+fn _find(db: sql.Db, table: str, r: web.Req) -> Result[Seen] {
     let now = orm.now()
     let alive = fn(of: str) -> str { return if table == "" { "" } else { " and exists(select 1 from \"{table}\" where \"{table}\".id = {of}.user_id)" } }
     match r.header("authorization") {
         some(h) => {
             if h.lower().starts_with("bearer ") {
-                let rows: List[Seen] = db.select("select user_id, 0 as seen from astra_tokens where token = ? and (until = 0 or until > ?){alive("astra_tokens")}", [crypto.sha256(h.slice(7, h.len).trim()), now])?
+                let rows: List[Seen] = db.select("select user_id, 0 as seen, scopes from astra_tokens where token = ? and (until = 0 or until > ?){alive("astra_tokens")}", [crypto.sha256(h.slice(7, h.len).trim()), now])?
                 if rows.len == 0 { return web.fail(401, "Token noto'g'ri yoki muddati o'tgan") }
-                return ok(rows[0].user_id)
+                return ok(rows[0])
             }
         }
         none => {}
     }
     let token = _session(r)
     if token == "" { return web.fail(401, "Avval kiring") }
-    let rows: List[Seen] = db.select("select user_id, seen from astra_sessions where token = ? and until > ? and seen > ?{alive("astra_sessions")}", [token, now, now - _IDLE])?
+    let rows: List[Seen] = db.select("select user_id, seen, '' as scopes from astra_sessions where token = ? and until > ? and seen > ?{alive("astra_sessions")}", [token, now, now - _IDLE])?
     if rows.len == 0 { return web.fail(401, "Avval kiring") }
     // Har so'rovda bazaga yozilmaydi.
     if now - rows[0].seen > 3600 { db.exec("update astra_sessions set seen = ? where token = ?", [now, token])? }
-    return ok(rows[0].user_id)
+    return ok(rows[0])
 }
 
 // ---- Parol ----
@@ -186,13 +256,21 @@ fn ticket(db: sql.Db, user: int, purpose: str, seconds: int) -> Result[str] {
 
 fn _stale() -> Result[int] { return web.fail(400, "Havola eskirgan yoki ishlatilgan") }
 
+fn _peek(db: sql.Db, purpose: str, hash: str) -> Result[int] {
+    let rows: List[Seen] = db.select("select user_id, 0 as seen, '' as scopes from astra_tickets where token = ? and purpose = ? and until > ?", [hash, purpose, orm.now()])?
+    return if rows.len == 0 { _stale() } else { ok(rows[0].user_id) }
+}
+
+// `redeem` kabi, lekin kalit sarflanmaydi.
+fn peek(db: sql.Db, purpose: str, token: str) -> Result[int] { return _peek(db, purpose, crypto.sha256(token)) }
+
 // Kalit egasining raqami. Kalit shu chaqiruvda sarflanadi, yaroqsizi 400 beradi.
 fn redeem(db: sql.Db, purpose: str, token: str) -> Result[int] {
     return db.tx(fn(d: sql.Db, hash: str) -> Result[int] {
-        let rows: List[Seen] = d.select("select user_id, 0 as seen from astra_tickets where token = ? and purpose = ? and until > ?", [hash, purpose, orm.now()])?
+        let user = _peek(d, purpose, hash)?
         // Bir vaqtda kelgan ikki so'rovdan bittasi o'chira oladi.
-        if rows.len == 0 or d.exec("delete from astra_tickets where token = ?", [hash])? == 0 { return _stale() }
-        return ok(rows[0].user_id)
+        if d.exec("delete from astra_tickets where token = ?", [hash])? == 0 { return _stale() }
+        return ok(user)
     }, crypto.sha256(token))
 }
 
@@ -200,7 +278,7 @@ fn redeem(db: sql.Db, purpose: str, token: str) -> Result[int] {
 fn reset(db: sql.Db, token: str, password: str) -> Result[int] {
     if password == "" { return err("parol bo'sh bo'lmasin") }
     // Yaroqsiz kalit uchun sekin xesh hisoblanmaydi.
-    if db.query("select 1 as n from astra_tickets where token = ? and purpose = 'reset' and until > ?", [crypto.sha256(token), orm.now()])?.len == 0 { return _stale() }
+    let _ = peek(db, "reset", token)?
     // Tranzaksiyadan oldin: baza shu payt band turmasin.
     let hash = crypto.hash_password(password)
     return db.tx(fn(d: sql.Db, t: str) -> Result[int] {
@@ -210,17 +288,70 @@ fn reset(db: sql.Db, token: str, password: str) -> Result[int] {
     }, token)
 }
 
+// ---- Imzolangan havola ----
+
+// Muddatli havola, bazaga yozilmaydi: `auth.sign(c.env, "/hisobot/7", 3600)?`. Manzil yoki parametrlari o'zgartirilsa, ishlamaydi.
+fn sign(e: env.Env, url: str, seconds: int) -> Result[str] {
+    if not url.starts_with("/") or url.contains("#") { return err("imzolanadigan manzil `/` bilan boshlansin va `#` siz bo'lsin: {url}") }
+    let all = "{url}{if url.contains("?") { "&" } else { "?" }}until={orm.now() + seconds}"
+    return ok("{all}&sig={_mark(e, all)?}")
+}
+
+// So'rov manzili `sign` bergan havolami. Buzilgan yoki eskirgan bo'lsa, 403.
+fn signed(e: env.Env, r: web.Req) -> Result[void] {
+    let p = r.url().split("&sig=")
+    if p.len == 2 {
+        if crypto.equal(_mark(e, p[0])?, p[1]) {
+            let q = p[0].split("until=")
+            if q[q.len - 1].to_int().or_else(0) > orm.now() { return ok() }
+        }
+    }
+    return web.fail(403, "Havola noto'g'ri yoki eskirgan")
+}
+
+// Yo'lni server boshqacha ekranlashi mumkin, shuning uchun ochilgani imzolanadi.
+fn _mark(e: env.Env, url: str) -> Result[str] {
+    let at = url.find("?").or_else(url.len)
+    return ok(crypto.hmac_bytes(e.key("link")?, bytes.from("{text.unescape(url.slice(0, at))?}{url.slice(at, url.len)}")).hex())
+}
+
+// ---- Email tasdig'i ----
+
+// Odam shu emaildagi havolani ochdi. Email almashsa, tasdiq o'z-o'zidan bekor bo'ladi.
+fn verify(db: sql.Db, user: int, email: str) -> Result[void] {
+    return db.tx(fn(d: sql.Db, email: str) -> Result[void] {
+        d.exec("delete from astra_verified where user_id = ?", [user])?
+        d.exec("insert into astra_verified(user_id, email, at) values(?, ?, ?)", [user, email.lower(), orm.now()])?
+        return ok()
+    }, email)
+}
+
+fn is_verified(db: sql.Db, user: int, email: str) -> Result[bool] { return ok(db.query("select 1 as n from astra_verified where user_id = ? and email = ?", [user, email.lower()])?.len > 0) }
+
 // ---- API token ----
 
 // Yangi token. Qiymati faqat shu yerda ko'rinadi, bazada uning xeshi turadi. `days` 0 bo'lsa, muddatsiz.
-fn token(db: sql.Db, user: int, name: str, days: int) -> Result[str] {
+fn token(db: sql.Db, user: int, name: str, days: int) -> Result[str] { return _issue(db, user, name, days, "") }
+
+// Faqat shu ishlar uchun token: `["posts.read"]`. Yo'l ularni `c.scope("posts.read")?` yoki `g.need_scope` bilan so'raydi.
+fn token_for(db: sql.Db, user: int, name: str, days: int, scopes: List[str]) -> Result[str] {
+    if scopes.len == 0 { return err("token doirasi bo'sh bo'lmasin") }
+    for s in scopes {
+        if s == "" or s.contains(",") or s.contains(" ") { return err("token doirasi noto'g'ri: `{s}`") }
+    }
+    let all = scopes.join(",")
+    if all.len > 255 { return err("token doirasi juda uzun") }
+    return _issue(db, user, name, days, all)
+}
+
+fn _issue(db: sql.Db, user: int, name: str, days: int, scopes: str) -> Result[str] {
     let t = crypto.token()
     let now = orm.now()
-    db.exec("insert into astra_tokens(token, user_id, name, at, until) values(?, ?, ?, ?, ?)", [crypto.sha256(t), user, name, now, if days == 0 { 0 } else { now + days * 86400 }])?
+    db.exec("insert into astra_tokens(token, user_id, name, at, until, scopes) values(?, ?, ?, ?, ?, ?)", [crypto.sha256(t), user, name, now, if days == 0 { 0 } else { now + days * 86400 }, scopes])?
     return ok(t)
 }
 
-fn tokens(db: sql.Db, user: int) -> Result[List[Token]] { return db.select("select id, name, at, until from astra_tokens where user_id = ? order by id", [user]) }
+fn tokens(db: sql.Db, user: int) -> Result[List[Token]] { return db.select("select id, name, at, until, scopes from astra_tokens where user_id = ? order by id", [user]) }
 
 // Bekor qilingan bo'lsa, true. Birovning tokeniga tegmaydi.
 fn revoke(db: sql.Db, user: int, id: int) -> Result[bool] {
@@ -268,7 +399,7 @@ fn roles(db: sql.Db, user: int) -> Result[List[str]] {
 // Foydalanuvchi o'chirilganda: sessiya, token, parol va rollari ham ketadi.
 fn forget(db: sql.Db, user: int) -> Result[void] {
     return db.tx(fn(d: sql.Db, u: int) -> Result[void] {
-        for t in ["sessions", "tokens", "passwords", "roles", "tickets"] { d.exec("delete from astra_{t} where user_id = ?", [u])? }
+        for t in ["sessions", "tokens", "passwords", "roles", "tickets", "verified", "totp", "codes"] { d.exec("delete from astra_{t} where user_id = ?", [u])? }
         web.drop(_USER)
         web.drop(_roles_key(u))
         return ok()

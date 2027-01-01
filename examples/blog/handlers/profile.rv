@@ -1,0 +1,102 @@
+// Hisob sahifasi: email tasdig'i, ikki bosqichli kirish va qurilmalar.
+import astra/app
+import astra/auth
+import astra/date
+import astra/mail
+import astra/text
+import astra/totp
+import json
+import models/user
+import web
+
+struct Code { code: str }
+
+struct Empty {}
+
+fn _me(c: app.Ctx) -> Result[user.User] { return user.table(c.db).find(c.user()?) }
+
+fn _page(c: app.Ctx, more: Map[str, json.Json], wrong: Map[str, str]) -> Result[web.Reply] {
+    let me = _me(c)?
+    let zone = c.settings().number("ZONE", 0)?
+    var all = more
+    all["me"] = me
+    all["verified"] = auth.is_verified(c.db, me.id, me.email)?
+    all["on"] = totp.enabled(c.db, me.id)?
+    all["left"] = totp.left(c.db, me.id)?
+    all["errors"] = wrong
+    var open: List[json.Json] = []
+    for s in auth.sessions(c.db, c.req, me.id)? { open.push({"id": s.id, "agent": s.agent, "ip": s.ip, "seen": date.format(s.seen, zone, "%Y-%m-%d %H:%M"), "current": s.current}) }
+    all["sessions"] = json.Json.list(open)
+    var rep = c.page("account/profile.html", all)?
+    if wrong.len > 0 { rep.status = 422 }
+    // Kalit va zaxira kodlar brauzer keshida qolmasin.
+    rep.headers["Cache-Control"] = "no-store"
+    return ok(rep)
+}
+
+// Havola imzolangan va faqat shu emailga tegishli.
+fn send_verify(c: app.Ctx, u: user.User) -> Result[void] {
+    let link = c.sign("/account/verify/{u.id}?email={text.escape(u.email)}", 86400)?
+    var m = mail.letter(u.email, "Emailni tasdiqlang")
+    m.html = web.render("mail/verify.html", {"name": u.name, "link": "{c.env("APP_URL")?}{link}"})?
+    return c.mail(m)
+}
+
+fn verify(c: app.Ctx) -> Result[web.Reply] {
+    c.signed()?
+    let me = _me(c)?
+    // Boshqa hisobda ochilgan yoki email undan keyin almashgan.
+    if me.id != c.req.int("id")? or me.email != c.req.arg("email")? { return web.fail(403, "Havola boshqa hisob yoki eski email uchun") }
+    auth.verify(c.db, me.id, me.email)?
+    return web.redirect("/account")
+}
+
+fn resend(c: app.Ctx, f: Empty) -> Result[web.Reply] {
+    let me = _me(c)?
+    c.allow_to("verify", "{me.id}", 5, 3600)?
+    send_verify(c, me)?
+    return _page(c, {"sent": true}, {})
+}
+
+fn begin(c: app.Ctx, f: Empty) -> Result[web.Reply] {
+    let me = _me(c)?
+    return _page(c, {"setup": totp.begin(c.db, c.settings(), me.id, me.email)?}, {})
+}
+
+fn on(c: app.Ctx, f: Code) -> Result[web.Reply] {
+    let id = c.user()?
+    c.allow_to("totp-on", "{id}", 10, 3600)?
+    let codes = totp.enable(c.db, c.settings(), id, f.code)?
+    return _page(c, {"codes": codes}, {})
+}
+
+fn off(c: app.Ctx, f: Code) -> Result[web.Reply] {
+    let id = c.user()?
+    if not c.second(id, f.code)? { return _page(c, {}, {"code": "Kod noto'g'ri yoki ishlatilgan"}) }
+    totp.disable(c.db, id)?
+    return web.redirect("/account")
+}
+
+fn close(c: app.Ctx, f: Empty) -> Result[web.Reply] {
+    let _ = auth.close_session(c.db, c.user()?, c.req.arg("id")?)?
+    return web.redirect("/account")
+}
+
+fn _routes(g: app.App) -> Result[app.App] {
+    var x = g
+    x.need_user()
+    x.page("/", fn(c: app.Ctx) -> Result[web.Reply] { return _page(c, {}, {}) })
+    x.page("/verify/:id", verify)
+    x.form("/verify", resend)
+    x.form("/totp", begin)
+    x.form("/totp/on", on)
+    x.form("/totp/off", off)
+    x.form("/sessions/:id", close)
+    return ok(x)
+}
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.group("/account", _routes)?
+    return ok(x)
+}

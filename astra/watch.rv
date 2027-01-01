@@ -1,0 +1,84 @@
+// Kuzatuv: sekin va takroriy SQL logi, ishlab chiqishdagi xato sahifasi va `/metrics` matni.
+import astra/text
+import json
+import sql
+import web
+
+// Bitta so'rovda shuncha marta takrorlangan SELECT tsikl ichidan yuborilgan bo'ladi.
+let _MANY = 10
+
+// Kuzatuv manzillari: ularga ilovaning middleware'lari ishlamaydi, baza o'chiq bo'lsa ham javob bersin.
+fn own(path: str) -> bool { return path == "/health" or path == "/ready" or path == "/metrics" }
+
+// Logga bitta qator. `as_json` da `web` ning JSON logi kabi.
+fn say(as_json: bool, what: str, data: Map[str, json.Json]) {
+    let id = web.request_id()
+    if as_json {
+        var all = data
+        all["event"] = what
+        if id != "" { all["id"] = id }
+        eprint(json.encode(json.Json.map(all)))
+        return
+    }
+    var out = what
+    for k, v in data { out += " {k}={v.as_str().or_else(json.encode(v))}" }
+    eprint(if id == "" { out } else { "{out} id={id}" })
+}
+
+// SQL matni bitta qatorda. Qiymatlar bu yerda yo'q, ular `?` bo'lib turadi.
+fn _line(s: str) -> str {
+    let one = s.replace("\n", " ").trim()
+    return if one.len > 1000 { "{one.slice(0, 1000)}..." } else { one }
+}
+
+// `ms` dan sekin so'rovlar, `dev` da takrorlari ham. `ms` 0 bo'lsa, sekinlari yozilmaydi.
+fn slow(seen: List[sql.Seen], ms: int, dev: bool, as_json: bool, path: str) {
+    var times: Map[str, int] = {}
+    for s in seen {
+        if ms > 0 and s.ms >= float(ms) { say(as_json, "sekin SQL", {"ms": int(s.ms), "path": path, "sql": _line(s.sql)}) }
+        if dev and s.sql.trim().lower().starts_with("select") { times[s.sql] = times.get_or(s.sql, 0) + 1 }
+    }
+    for q, n in times {
+        if n >= _MANY { say(as_json, "takroriy SQL", {"times": n, "path": path, "sql": _line(q)}) }
+    }
+}
+
+// Faqat `astra serve` da va shu kompyuterdan: xato, so'rov va SQL.
+fn page(r: web.Req, message: str, seen: List[sql.Seen]) -> Result[web.Reply] {
+    var heads = ""
+    for k, v in r.headers {
+        let closed = ["cookie", "authorization", "proxy-authorization"].contains(k) or k.contains("token") or k.contains("key")
+        heads += "<tr><th>{text.html(k)}</th><td>{if closed { "(yashirildi)" } else { text.html(v) }}</td></tr>"
+    }
+    var rows = ""
+    for s in seen { rows += "<tr><th>{int(s.ms)} ms</th><td><code>{text.html(s.sql)}</code>{if s.error == "" { "" } else { "<br><b>{text.html(s.error)}</b>" }}</td></tr>" }
+    let style = ":root\{color-scheme:light dark\}body\{font:16px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem\}pre\{white-space:pre-wrap;font-size:1.1rem;padding:1rem;border-left:4px solid #dc2626\}table\{width:100%;border-collapse:collapse\}th,td\{text-align:left;vertical-align:top;padding:.3rem .6rem;border-top:1px solid #8884;overflow-wrap:anywhere\}th\{white-space:nowrap\}"
+    return web.html(500, "<!doctype html><html lang=\"uz\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Xato</title><style nonce=\"{web.nonce()}\">{style}</style><h1>{r.method} {text.html(r.path)}</h1><pre>{text.html(message)}</pre><p>So'rov raqami: {web.request_id()}. Bu sahifa faqat <code>astra serve</code> da ko'rinadi.</p><h2>SQL ({seen.len})</h2><table>{rows}</table><h2>Sarlavhalar</h2><table>{heads}</table></html>")
+}
+
+struct Count { n: int }
+
+// Prometheus matni. Baza javob bermasa, navbat qatorlari tushib qoladi.
+fn metrics(db: sql.Db) -> str {
+    let s = sql.stats()
+    var out = [
+        web.metrics().trim(),
+        "# HELP astra_sql_queries_total Bazaga yuborilgan so'rovlar.",
+        "# TYPE astra_sql_queries_total counter",
+        "astra_sql_queries_total {s.queries}",
+        "# HELP astra_sql_errors_total Xato bergan SQL so'rovlar.",
+        "# TYPE astra_sql_errors_total counter",
+        "astra_sql_errors_total {s.errors}",
+        "# HELP astra_sql_seconds_total SQL so'rovlarga ketgan vaqt.",
+        "# TYPE astra_sql_seconds_total counter",
+        "astra_sql_seconds_total {s.ms / 1000.0}"
+    ]
+    for x in [["jobs", "Navbatdagi ishlar."], ["failed", "Bajarilmay qolgan ishlar."]] {
+        let rows: Result[List[Count]] = db.select("select count(*) as n from astra_{x[0]}", [])
+        match rows {
+            ok(r) => out = out + ["# HELP astra_queue_{x[0]} {x[1]}", "# TYPE astra_queue_{x[0]} gauge", "astra_queue_{x[0]} {r[0].n}"]
+            err(_) => {}
+        }
+    }
+    return "{out.join("\n")}\n"
+}

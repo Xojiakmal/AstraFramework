@@ -14,7 +14,7 @@
 {% block nav %}{% end %}
 {% if me %}
 <a href="/posts/new">Yozish</a>
-<span>{{ me.name }}</span>
+<a href="/account">{{ me.name }}</a>
 <form method="post" action="/logout"><button class="link">Chiqish</button></form>
 {% else %}
 <a href="/login">Kirish</a>

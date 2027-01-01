@@ -35,8 +35,13 @@ good "Tayyor" astra new ichki/blog-1
 bad "allaqachon bor" astra new ichki/blog-1
 cd ichki/blog-1
 grep -q '^APP_NAME=blog-1$' .env
+grep -qE '^APP_KEY=[0-9a-f]{64}$' .env && grep -q '^APP_KEY=$' .env.example
+bad "allaqachon" astra key
+sed -i.bak 's/^APP_KEY=.*/APP_KEY=/' .env && rm .env.bak
+good "APP_KEY" astra key
+grep -qE '^APP_KEY=[0-9a-f]{64}$' .env
 [ -f .gitignore ] && [ -f .env.example ] && [ ! -f gitignore ] && [ ! -f env.example ]
-good "4 ta o'tdi, 0 ta yiqildi" astra test
+good "7 ta o'tdi, 0 ta yiqildi" astra test
 good "1 ta o'tdi, 0 ta yiqildi" astra test bosh
 
 bad "band" astra make:model Import a:str
@@ -133,6 +138,22 @@ wait_for() {
 wait_for "" "Astra ishlayapti"
 sed -i 's|"/about"|"/haqida"|' handlers/about.rv
 wait_for haqida "About"
+# Xato sahifasi ishlab chiqishda sababini ko'rsatadi, yig'ilgan dasturda yo'q.
+sed 's|return c.page("about.html", {})|return err("ichki <sir>")|' handlers/about.rv > "$T/about" && cp "$T/about" handlers/about.rv
+grep -q "ichki <sir>" handlers/about.rv || fail "about.rv o'zgarmadi"
+n=0
+until p=$(at) && curl -sS -H 'Accept: text/html' "http://127.0.0.1:$p/haqida" 2>/dev/null > "$T/out" && grep -qF 'ichki &lt;sir&gt;' "$T/out"; do
+    n=$((n + 1)); [ $n -lt 300 ] || fail "ishlab chiqish sahifasida xato matni yo'q"
+    sleep 0.1
+done
+grep -qF "SQL (" "$T/out"
+kill -TERM "$pid"; wait "$pid" || :
+astra build -o "$T/dastur" > "$T/out" 2>&1 || fail "astra build"
+PORT=0 "$T/dastur" serve > "$T/log" 2>&1 &
+pid=$!
+wait_for health ok
+code=$(curl -sS -o "$T/out" -w '%{http_code}' -H 'Accept: text/html' "http://127.0.0.1:$(at)/haqida")
+[ "$code" = 500 ] && ! grep -q "sir\|SQL (" "$T/out" || fail "xato matni serverda ko'rindi: $code"
 kill -TERM "$pid"; wait "$pid" || :
 pid=
 if curl -fsS "http://127.0.0.1:$(at)/" >/dev/null 2>&1; then fail "server to'xtamadi"; fi

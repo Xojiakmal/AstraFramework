@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Kirish kodi{% end %}
+{% block main %}
+<h1>Kirish kodi</h1>
+<form class="card" method="post" action="/code?next={{ old.next }}">
+<input type="hidden" name="ticket" value="{{ old.ticket }}">
+<label>Telefondagi yoki zaxira kod <input name="code" autocomplete="one-time-code" autofocus required>
+{% if errors.code %}<small>{{ errors.code }}</small>{% end %}</label>
+<button>Kirish</button>
+</form>
+{% end %}
