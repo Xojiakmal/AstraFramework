@@ -1,0 +1,142 @@
+{
+ "json": {
+  "laravel-octane-8": [
+   8159.84,
+   "41.29ms",
+   0
+  ],
+  "laravel-octane-32": [
+   7044.78,
+   "96.71ms",
+   0
+  ],
+  "laravel-fpm": [
+   2630.81,
+   "57.72ms",
+   0
+  ],
+  "django-gunicorn": [
+   16701.17,
+   "49.77ms",
+   0
+  ],
+  "django-uvicorn": [
+   6704.42,
+   "18.14ms",
+   0
+  ],
+  "raven-web": [
+   70741.65,
+   "8.14ms",
+   0
+  ]
+ },
+ "1 so'rov": {
+  "laravel-octane-8": [
+   5314.27,
+   "51.58ms",
+   0
+  ],
+  "laravel-octane-32": [
+   4840.57,
+   "71.71ms",
+   0
+  ],
+  "laravel-fpm": [
+   1747.71,
+   "83.91ms",
+   0
+  ],
+  "django-gunicorn": [
+   5672.5,
+   "27.53ms",
+   0
+  ],
+  "django-uvicorn": [
+   2988.12,
+   "53.03ms",
+   0
+  ]
+ },
+ "20 so'rov": {
+  "laravel-octane-8": [
+   895.0,
+   "294.37ms",
+   0
+  ],
+  "laravel-octane-32": [
+   992.12,
+   "74.43ms",
+   0
+  ],
+  "laravel-fpm": [
+   737.63,
+   "226.16ms",
+   2
+  ],
+  "django-gunicorn": [
+   722.03,
+   "199.87ms",
+   0
+  ],
+  "django-uvicorn": [
+   381.6,
+   "314.87ms",
+   0
+  ]
+ },
+ "fortunes": {
+  "laravel-octane-8": [
+   4690.18,
+   "16.16ms",
+   0
+  ],
+  "laravel-octane-32": [
+   4024.23,
+   "30.08ms",
+   0
+  ],
+  "laravel-fpm": [
+   1722.3,
+   "90.53ms",
+   0
+  ],
+  "django-gunicorn": [
+   4513.15,
+   "38.73ms",
+   0
+  ],
+  "django-uvicorn": [
+   2641.08,
+   "47.79ms",
+   0
+  ]
+ },
+ "20 yangilash": {
+  "laravel-octane-8": [
+   452.03,
+   "574.84ms",
+   0
+  ],
+  "laravel-octane-32": [
+   474.19,
+   "152.46ms",
+   0
+  ],
+  "laravel-fpm": [
+   400.87,
+   "161.58ms",
+   0
+  ],
+  "django-gunicorn": [
+   369.08,
+   "418.87ms",
+   0
+  ],
+  "django-uvicorn": [
+   204.79,
+   "539.91ms",
+   0
+  ]
+ }
+}

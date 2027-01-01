@@ -1,0 +1,11 @@
+// Boshlang'ich nuqta: sof `web` moduli. Baza testlari `sql` moduli bilan qo'shiladi.
+import web
+
+fn hello(r: web.Req, s: int) -> Result[web.Reply] { return web.json(200, {"message": "Hello, World!"}) }
+
+fn main() -> Result[void] {
+    var app = web.app(0)
+    app.log = false
+    app.get("/json", hello)
+    return app.run(8105)
+}
