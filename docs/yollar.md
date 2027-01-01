@@ -178,7 +178,7 @@ fn chat(c: app.Ctx, s: web.Socket) -> Result[void] {
     s.join("chat")
     while true {
         match s.recv() {
-            some(text) => web.publish("chat", text)
+            some(text) => c.publish("chat", text)?
             none => return ok()
         }
     }
@@ -192,7 +192,57 @@ fn add(a: app.App) -> Result[app.App] {
 }
 ```
 
-`web.publish` faqat shu jarayondagi ulanishlarga yetadi, bir necha server bo'lsa umumiy vositachi kerak.
+Odatda xabar shu jarayondagi ulanishlarga yetadi. `.env` da `CHANNELS=database` bo'lsa, `c.publish` hamma serverga tarqatadi: PostgreSQL darhol, boshqa bazalar chorak soniyagacha kechikib. Ochiq tranzaksiyadagi xabar u saqlangandan keyin ketadi. Ishchidan (`astra work`) yuborish: `live.publish(j.db, "chat", text)?`.
+
+Xabar kafolatlanmaydi: o'sha paytda ulanmagan odam uni olmaydi, 10 soniyadan uzoq tranzaksiyadagisi yo'qolishi mumkin. Muhim narsani jadvalga yozing, xabar esa yangilashga chaqirsin.
+
+## Oqimli javob va SSE
+
+```raven
+import astra/app
+import astra/orm
+import web
+
+struct Order { id: int, total: int }
+
+fn export(c: app.Ctx) -> Result[web.Reply] {
+    let db = c.db
+    return web.stream("text/csv; charset=utf-8", fn(out: web.Stream) -> Result[void] {
+        let t: orm.Table[Order] = orm.table(db, "orders")
+        var after = 0
+        while true {
+            let rows = t.where("id > ?", [after]).order("id").limit(1000).all()?
+            if rows.len == 0 { return ok() }
+            for r in rows { out.write("{r.id},{r.total}\n") }
+            after = rows[rows.len - 1].id
+        }
+    })
+}
+
+fn news(c: app.Ctx) -> Result[web.Reply] {
+    c.user()?
+    return web.events(fn(out: web.Stream) -> Result[void] {
+        out.join("news")
+        out.wait()
+        return ok()
+    })
+}
+
+fn add(a: app.App) -> Result[app.App] {
+    var x = a
+    x.page("/orders.csv", export)
+    x.page("/news", news)
+    return ok(x)
+}
+```
+
+`web.stream` katta javobni xotirada yig'maydi. `web.events` brauzerdagi `new EventSource("/news")` uchun: `join` qilingan kanalga `c.publish` yuborgan hamma narsa o'zi boradi, `wait` ulanish yopilguncha kutadi. Bir tomonlama yangilik uchun WebSocket'dan sodda.
+
+## Statik fayllar
+
+`a.static("/static", "static")` papkani ochadi. Shablonda `{{ asset("/static/style.css") }}` yozing: manzilga fayl mazmunining belgisi qo'shiladi (`/static/style.css?v=1f0c...`), brauzer uni bir yil qayta so'ramaydi, fayl o'zgarsa, yangisini oladi.
+
+Matnli javoblar o'zi siqiladi (gzip), cookie'li so'rovniki esa yo'q: siqilgan javob hajmidan maxfiy qismini topib olish mumkin. O'chirish: `a.gzip = false`.
 
 ## Hujjat
 

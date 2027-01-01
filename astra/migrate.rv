@@ -1061,7 +1061,9 @@ fn _system() -> List[Migration] {
     ] { more = more + _create(x) }
     for c in _own("astra_sessions", ["agent str 255", "ip str 64"], "", []).columns { more.push(_add("astra_sessions", c)) }
     for c in _own("astra_tokens", ["scopes str 255"], "", []).columns { more.push(_add("astra_tokens", c)) }
-    return [Migration(name: "astra_0001", ops: ops), Migration(name: "astra_0002", ops: more)]
+    // 0.2: serverlar orasidagi xabarlar va so'rov cheklovlari.
+    let wide = _create(_own("astra_messages", ["id int", "topic str 190", "body text", "sender str 64", "at int"], "id", ["at"])) + _create(_own("astra_limits", ["name str 190", "value text", "n int", "until int"], "name", ["until"]))
+    return [Migration(name: "astra_0001", ops: ops), Migration(name: "astra_0002", ops: more), Migration(name: "astra_0003", ops: wide)]
 }
 
 fn _add(table: str, c: Column) -> Op {

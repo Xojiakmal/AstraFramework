@@ -34,7 +34,7 @@ fn schema[T: Json](t: orm.Table[T], rules: List[migrate.Rule]) -> Result[List[mi
 }
 
 fn reset(db: sql.Db) -> Result[void] {
-    for t in ["men", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_verified", "astra_totp", "astra_codes", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache"] { db.exec("drop table if exists {t}", [])? }
+    for t in ["men", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_verified", "astra_totp", "astra_codes", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache", "astra_messages", "astra_limits"] { db.exec("drop table if exists {t}", [])? }
     return ok()
 }
 

@@ -75,4 +75,4 @@ Foydalanuvchi bergan manzilga so'rov yuborsangiz (webhook, rasm havolasi), `http
 - `MAIL_URL` `log` emas.
 - `.env` ni faqat dastur foydalanuvchisi o'qiydi: `chmod 600 .env`.
 - Baza nusxasi olinadi. SQLite uchun faylni oddiy ko'chirish yetmaydi: `sqlite3 app.db ".backup nusxa.db"`.
-- Bir necha server: PostgreSQL yoki MySQL, `CACHE=database`. So'rov cheklovlari har jarayonda alohida sanaladi.
+- Bir necha server: PostgreSQL yoki MySQL, `CACHE=database`, `CHANNELS=database` (real vaqt xabarlari) va `LIMITS=database` (so'rov cheklovlari). Ularsiz har jarayon o'zi uchun ishlaydi.

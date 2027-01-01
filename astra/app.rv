@@ -5,6 +5,7 @@ import astra/check
 import astra/date
 import astra/env
 import astra/lang
+import astra/live
 import astra/mail
 import astra/migrate
 import astra/openapi
@@ -37,6 +38,8 @@ struct Ctx {
     _user: int
     _status: int
     _limits: bool
+    _gate: Option[cache.Cache]
+    _me: str
     _docs: List[str]
     _policies: List[Policy]
 }
@@ -50,6 +53,10 @@ struct State {
     _users: str
     _user: int
     _limits: bool
+    // Umumiy so'rov cheklovi, bo'lmasa xotirada.
+    _gate: Option[cache.Cache]
+    // Xabarlar hamma serverga ketsa, shu jarayonning belgisi.
+    _me: str
     // Hujjat: JSON va HTML.
     _docs: List[str]
     _policies: List[Policy]
@@ -66,6 +73,8 @@ fn _ctx(r: web.Req, s: State, status: int) -> Ctx {
         _user: s._user,
         _status: status,
         _limits: s._limits,
+        _gate: s._gate,
+        _me: s._me,
         _docs: s._docs,
         _policies: s._policies
     )
@@ -80,6 +89,8 @@ fn _state(c: Ctx) -> State {
         _users: c._users,
         _user: c._user,
         _limits: c._limits,
+        _gate: c._gate,
+        _me: c._me,
         _docs: c._docs,
         _policies: c._policies
     )
@@ -166,14 +177,23 @@ fn _net(ip: str) -> str {
     return parts.slice(0, min(4, parts.len)).join(":")
 }
 
-// Shu tarmoqdan `seconds` ichida `times` martadan ko'p bo'lsa, 429: `c.allow("aloqa", 5, 3600)?`. Hisob xotirada.
+fn Ctx._pass(self, key: str, times: int, seconds: int) -> Result[void] {
+    if not self._limits { return ok() }
+    match self._gate {
+        none => return web.allow(key, times, seconds)
+        some(g) => return if g.add(key, 1, seconds)? <= times { ok() } else { web.fail(429, "Juda ko'p urinish. Birozdan keyin qayta urining") }
+    }
+}
+
+// Shu tarmoqdan `seconds` ichida `times` martadan ko'p bo'lsa, 429: `c.allow("aloqa", 5, 3600)?`.
+// Hisob xotirada yoki, `.env` da LIMITS=database bo'lsa, bazada. Bazadagisini tranzaksiya ichida chaqirmang: u bekor bo'lsa, hisob ham yo'qoladi.
 fn Ctx.allow(self, what: str, times: int, seconds: int) -> Result[void] {
-    return if self._limits { web.allow("{what} {_net(self.req.ip)}", times, seconds) } else { ok() }
+    return self._pass("{what} {_net(self.req.ip)}", times, seconds)
 }
 
 // Qayerdan kelishidan qat'i nazar, bitta `who` (email, telefon) uchun chegara: `c.allow_to("kod", f.email, 5, 3600)?`.
 fn Ctx.allow_to(self, what: str, who: str, times: int, seconds: int) -> Result[void] {
-    return if self._limits { web.allow("to {what} {crypto.sha256(who.trim().lower())}", times, seconds) } else { ok() }
+    return self._pass("to {what} {crypto.sha256(who.trim().lower())}", times, seconds)
 }
 
 // Login va parolni tekshiradi, urinishlar soni cheklangan: bitta tarmoqdan daqiqada 30 ta, shundan bitta loginga 5 ta,
@@ -230,6 +250,14 @@ fn Ctx.env(self, name: str) -> Result[str] { return self._env.get(name) }
 
 // Xatni navbatga qo'yadi: `var m = mail.letter(u.email, "Salom")`, keyin `m.text`, `m.html`. Uni `work` buyrug'i yuboradi.
 fn Ctx.mail(self, m: mail.Letter) -> Result[void] { return mail.send(self.db, m) }
+
+// Kanalga qo'shilgan (`join`) WebSocket va oqimlarga xabar. `.env` da CHANNELS=database bo'lsa, hamma serverdagilarga:
+// unda ochiq tranzaksiyadagi xabar u saqlangandan keyin ketadi.
+fn Ctx.publish(self, topic: str, text: str) -> Result[void] {
+    if self._me != "" and self.db.in_tx() { return live.publish(self.db, topic, text) }
+    web.publish(topic, text)
+    return if self._me == "" { ok() } else { live.send(self.db, topic, text, self._me) }
+}
 
 // ---- Ilova ----
 
@@ -288,6 +316,14 @@ struct App {
     // Jadval vaqtlari uchun UTC'dan farq, soatda (Toshkent 5).
     zone: int
     max_body: int
+    // Faylli formaning eng katta hajmi, bayt. 0: `max_body` bilan bir xil. Katta fayl xotirada emas, diskda yig'iladi.
+    max_upload: int
+    // Matnli javoblarni siqadi. Cookie'li so'rovning javobi baribir siqilmaydi.
+    gzip: bool
+    // Xabarlar hamma serverga yetadi: `.env` da CHANNELS=database.
+    channels: bool
+    // So'rov cheklovlari hamma serverga umumiy: `.env` da LIMITS=database.
+    shared_limits: bool
     log: bool
     // Har log qatori JSON: `.env` da LOG=json.
     log_json: bool
@@ -317,6 +353,7 @@ struct App {
     // Navbatdagi bitta ishga beriladigan vaqt, soniyada. 0: chegarasiz.
     job_limit: int
     _env: env.Env
+    _me: str
     _prefix: str
     _user: bool
     _roles: List[str]
@@ -336,28 +373,37 @@ struct App {
     _wrong: str
 }
 
-// `.env` va muhitdagi DATABASE_URL, HOST, PORT, WORKERS, ZONE, CACHE bilan yangi ilova.
+// `.env` va muhitdagi DATABASE_URL, HOST, PORT, WORKERS, ZONE, CACHE, CHANNELS, LIMITS bilan yangi ilova.
 fn new() -> Result[App] { return open("") }
+
+// Xotirada (`memory`) emas, bazada (`database`) turadimi.
+fn _place(e: env.Env, name: str) -> Result[bool] {
+    let at = e.get_or(name, "memory")
+    return if at == "memory" or at == "database" { ok(at == "database") } else { err("{name} `memory` yoki `database` bo'lsin: {at}") }
+}
 
 // Boshqa bazada: testlar uchun. `url` bo'sh bo'lsa, DATABASE_URL.
 fn open(url: str) -> Result[App] {
     let e = env.load(".env")?
     let at = if url != "" { url } else { e.get_or("DATABASE_URL", DATABASE) }
     let db = sql.open_with(at, e.number("DATABASE_POOL", 0)?)?
-    let kept = e.get_or("CACHE", "memory")
-    if kept != "memory" and kept != "database" { return err("CACHE `memory` yoki `database` bo'lsin: {kept}") }
+    let kept = _place(e, "CACHE")?
     let log = e.get_or("LOG", "text")
     if log != "text" and log != "json" { return err("LOG `text` yoki `json` bo'lsin: {log}") }
     return ok(App(
         db: db,
         url: at,
-        cache: if kept == "database" { cache.database(db) } else { cache.memory() },
+        cache: if kept { cache.database(db) } else { cache.memory() },
         name: e.get_or("APP_NAME", "Astra"),
         host: e.get_or("HOST", "127.0.0.1"),
         port: e.number("PORT", 8000)?,
         workers: e.number("WORKERS", 0)?,
         zone: e.number("ZONE", 0)?,
         max_body: 10 * 1024 * 1024,
+        max_upload: 0,
+        gzip: true,
+        channels: _place(e, "CHANNELS")?,
+        shared_limits: _place(e, "LIMITS")?,
         log: true,
         log_json: log == "json",
         slow_sql: 500,
@@ -375,6 +421,7 @@ fn open(url: str) -> Result[App] {
         dev: os.env("RAVEN_WATCH").or_else("") != "",
         job_limit: 3600,
         _env: e,
+        _me: crypto.token(),
         _prefix: "",
         _user: false,
         _roles: [],
@@ -790,12 +837,16 @@ fn App.mount(self) -> Result[web.App[State]] {
         _users: self.users,
         _user: 0,
         _limits: self.limits,
+        _gate: if self.shared_limits { some(cache.limits(self.db)) } else { none },
+        _me: if self.channels { self._me } else { "" },
         _docs: self._docs(),
         _policies: self._policies
     ))
     w.host = self.host
     if self.workers > 0 { w.workers = self.workers }
     w.max_body = self.max_body
+    w.max_upload = self.max_upload
+    w.gzip = self.gzip
     w.log = self.log
     w.cors = self.cors
     w.proxies = self.proxies
@@ -906,11 +957,21 @@ fn App.serve(self) -> Result[void] {
     if wait > 0 { print("Diqqat: {wait} ta migratsiya qo'llanmagan, `migrate` buyrug'ini bajaring") }
     if migrate.drift(self.migrations, self._models) { print("Diqqat: modellar migratsiyalardan farq qiladi, `make:migration` buyrug'ini bajaring") }
     if wait == 0 { _clean(self.db)? }
-    return w.run(self.port)
+    if not self.channels { return w.run(self.port) }
+    if wait > 0 { return err("CHANNELS=database: avval `migrate` buyrug'ini bajaring") }
+    let stop: Channel[bool] = channel(1)
+    let done: Channel[bool] = channel(1)
+    spawn live.listen(live.ear(self.db, self._me)?, self.log_json, stop, done)
+    let r = w.run(self.port)
+    // Baza yopilishidan oldin tinglovchi ham tugaydi.
+    stop.send(true)
+    let _ = done.recv()
+    return r
 }
 
 fn _clean(db: sql.Db) -> Result[void] {
     auth.clean(db)?
+    live.clean(db)?
     return cache.clean(db)
 }
 

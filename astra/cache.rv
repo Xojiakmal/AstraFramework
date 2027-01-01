@@ -10,14 +10,20 @@ import sql
 // Hisoblayotgan oqim shuncha soniya kutiladi, keyin boshqasi ham hisoblay oladi.
 let _HOLD = 10
 
-struct Cache { _db: Option[sql.Db] }
+struct Cache {
+    _db: Option[sql.Db]
+    _table: str
+}
 
 struct Row { value: str, n: int }
 
-fn memory() -> Cache { return Cache(_db: none) }
+fn memory() -> Cache { return Cache(_db: none, _table: "astra_cache") }
 
 // Bazadagi kesh ochiq tranzaksiyaga kiradi: u bekor bo'lsa, yozilgani ham yo'qoladi.
-fn database(db: sql.Db) -> Cache { return Cache(_db: some(db)) }
+fn database(db: sql.Db) -> Cache { return Cache(_db: some(db), _table: "astra_cache") }
+
+// So'rov cheklovlari: kesh tozalansa ham, ular qoladi.
+fn limits(db: sql.Db) -> Cache { return Cache(_db: some(db), _table: "astra_limits") }
 
 // Ustunga sig'maydigan kalitning xeshi yoziladi. MySQL oxirgi bo'sh joyni farqlamaydi, bunday kalit ham xeshlanadi.
 fn _name(key: str) -> str { return if key.len <= 160 and not key.ends_with(" ") { key } else { "sha256 {crypto.sha256(key)}" } }
@@ -28,7 +34,7 @@ fn Cache._read(self, key: str) -> Result[Option[str]] {
     match self._db {
         none => return ok(memo.get(key))
         some(db) => {
-            let rows: List[Row] = db.select("select value, n from astra_cache where name = ? and (until = 0 or until > ?)", [_name(key), date.now()])?
+            let rows: List[Row] = db.select("select value, n from {self._table} where name = ? and (until = 0 or until > ?)", [_name(key), date.now()])?
             if rows.len == 0 { return ok(none) }
             return ok(some(if rows[0].value == "" { str(rows[0].n) } else { rows[0].value }))
         }
@@ -65,7 +71,7 @@ fn Cache.put(self, key: str, value: json.Json, seconds: int) -> Result[void] {
                 "on duplicate key update value = values(value), n = values(n), until = values(until)"
             } else { "on conflict (name) do update set value = excluded.value, n = excluded.n, until = excluded.until" }
             let row: List[json.Json] = [_name(key), text, n, _until(seconds)]
-            again.run(db, fn() -> Result[int] { return db.exec("insert into astra_cache(name, value, n, until) values(?, ?, ?, ?) {set}", row) })?
+            again.run(db, fn() -> Result[int] { return db.exec("insert into {self._table}(name, value, n, until) values(?, ?, ?, ?) {set}", row) })?
         }
     }
     return ok()
@@ -75,13 +81,16 @@ fn Cache.put(self, key: str, value: json.Json, seconds: int) -> Result[void] {
 fn Cache.claim(self, key: str, value: str, seconds: int) -> Result[bool] {
     match self._db {
         none => return ok(memo.claim(key, json.encode(value), float(seconds)))
-        some(db) => return again.run(db, fn() -> Result[bool] { return _claim(db, _name(key), json.encode(value), 0, _until(seconds)) })
+        some(db) => {
+            let table = self._table
+            return again.run(db, fn() -> Result[bool] { return _claim(db, table, _name(key), json.encode(value), 0, _until(seconds)) })
+        }
     }
 }
 
-fn _claim(db: sql.Db, name: str, value: str, n: int, until: int) -> Result[bool] {
-    db.exec("delete from astra_cache where name = ? and until > 0 and until <= ?", [name, date.now()])?
-    let cols = "into astra_cache(name, value, n, until) values(?, ?, ?, ?)"
+fn _claim(db: sql.Db, table: str, name: str, value: str, n: int, until: int) -> Result[bool] {
+    db.exec("delete from {table} where name = ? and until > 0 and until <= ?", [name, date.now()])?
+    let cols = "into {table}(name, value, n, until) values(?, ?, ?, ?)"
     let q = if db.kind() == "mysql" { "insert ignore {cols}" } else { "insert {cols} on conflict do nothing" }
     return ok(db.exec(q, [name, value, n, until])? > 0)
 }
@@ -124,7 +133,7 @@ fn Cache.remember[T: Json](self, key: str, seconds: int, f: fn() -> Result[T]) -
 fn Cache._release(self, key: str, value: str) -> Result[void] {
     match self._db {
         none => { let _ = memo.remove_if(key, json.encode(value)) }
-        some(db) => { db.exec("delete from astra_cache where name = ? and value = ?", [_name(key), json.encode(value)])? }
+        some(db) => { db.exec("delete from {self._table} where name = ? and value = ?", [_name(key), json.encode(value)])? }
     }
     return ok()
 }
@@ -133,16 +142,19 @@ fn Cache._release(self, key: str, value: str) -> Result[void] {
 fn Cache.add(self, key: str, by: int, seconds: int) -> Result[int] {
     match self._db {
         none => return ok(memo.add(key, by, float(seconds)))
-        some(db) => return again.run(db, fn() -> Result[int] {
-            // Qator tranzaksiyadan tashqarida ochiladi: ichida ochilsa, MySQL'da birinchi qo'shuvchilar bir-birini kutib qoladi.
-            let _ = _claim(db, _name(key), "", 0, _until(seconds))?
-            return db.tx(fn(d: sql.Db, name: str) -> Result[int] {
-                d.exec("update astra_cache set n = n + ?, value = '' where name = ?", [by, name])?
-                let rows: List[Row] = d.select("select value, n from astra_cache where name = ?", [name])?
-                // Orada o'chirilgan bo'lsa, qaytadan ochiladi.
-                return if rows.len == 0 { err(Error(message: "kesh sanagichi yo'qoldi: {name}", code: sql.RETRY)) } else { ok(rows[0].n) }
-            }, _name(key))
-        })
+        some(db) => {
+            let table = self._table
+            return again.run(db, fn() -> Result[int] {
+                // Qator tranzaksiyadan tashqarida ochiladi: ichida ochilsa, MySQL'da birinchi qo'shuvchilar bir-birini kutib qoladi.
+                let _ = _claim(db, table, _name(key), "", 0, _until(seconds))?
+                return db.tx(fn(d: sql.Db, name: str) -> Result[int] {
+                    d.exec("update {table} set n = n + ?, value = '' where name = ?", [by, name])?
+                    let rows: List[Row] = d.select("select value, n from {table} where name = ?", [name])?
+                    // Orada o'chirilgan bo'lsa, qaytadan ochiladi.
+                    return if rows.len == 0 { err(Error(message: "kesh sanagichi yo'qoldi: {name}", code: sql.RETRY)) } else { ok(rows[0].n) }
+                }, _name(key))
+            })
+        }
     }
 }
 
@@ -150,7 +162,7 @@ fn Cache.add(self, key: str, by: int, seconds: int) -> Result[int] {
 fn Cache.forget(self, key: str) -> Result[bool] {
     match self._db {
         none => return ok(memo.remove(key))
-        some(db) => return ok(db.exec("delete from astra_cache where name = ?", [_name(key)])? > 0)
+        some(db) => return ok(db.exec("delete from {self._table} where name = ?", [_name(key)])? > 0)
     }
 }
 
@@ -158,13 +170,13 @@ fn Cache.forget(self, key: str) -> Result[bool] {
 fn Cache.clear(self) -> Result[void] {
     match self._db {
         none => memo.clear()
-        some(db) => { db.exec("delete from astra_cache", [])? }
+        some(db) => { db.exec("delete from {self._table}", [])? }
     }
     return ok()
 }
 
 // Bazadagi muddati o'tganlarni o'chiradi.
 fn clean(db: sql.Db) -> Result[void] {
-    db.exec("delete from astra_cache where until > 0 and until <= ?", [date.now()])?
+    for t in ["astra_cache", "astra_limits"] { db.exec("delete from {t} where until > 0 and until <= ?", [date.now()])? }
     return ok()
 }

@@ -78,6 +78,8 @@ Qiymat avval muhit o'zgaruvchisidan, keyin `.env` dan olinadi.
 | `METRICS_TOKEN` | | `/metrics` kaliti, [Kuzatuv](serverga.md#kuzatuv) |
 | `ZONE` | `0` | UTC'dan farq, soatda. Yozgi vaqtga o'tish hisobga olinmaydi |
 | `CACHE` | `memory` | bir necha server bo'lsa `database` |
+| `CHANNELS` | `memory` | real vaqt xabarlari hamma serverga yetishi uchun `database` |
+| `LIMITS` | `memory` | so'rov cheklovlari hamma serverga umumiy bo'lishi uchun `database` |
 | `APP_NAME`, `APP_URL` | | hujjatdagi nom va xatlardagi havolalar boshi |
 | `MAIL_URL`, `MAIL_FROM`, `MAIL_USER`, `MAIL_PASSWORD`, `MAIL_TLS` | | [Email](fon.md#email) |
 

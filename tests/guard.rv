@@ -161,9 +161,9 @@ fn has(text: str, all: List[str]) -> str {
 fn upgrade(url: str, dir: str) -> Result[void] {
     let db = sql.open(url)?
     migrate.up(db, url, dir)?
-    for t in ["astra_verified", "astra_totp", "astra_codes"] { db.exec("drop table {t}", [])? }
+    for t in ["astra_verified", "astra_totp", "astra_codes", "astra_messages", "astra_limits"] { db.exec("drop table {t}", [])? }
     for c in [["astra_sessions", "agent"], ["astra_sessions", "ip"], ["astra_tokens", "scopes"]] { db.exec("alter table {c[0]} drop column {c[1]}", [])? }
-    db.exec("delete from astra_migrations where name = 'astra_0002'", [])?
+    db.exec("delete from astra_migrations where name in ('astra_0002', 'astra_0003')", [])?
     db.exec("insert into astra_sessions(token, user_id, seen, until) values('{"ab".repeat(32)}', 5, 9999999999, 9999999999)", [])?
     db.exec("insert into astra_tokens(token, user_id, name, at, until) values('{"cd".repeat(32)}', 5, 'eski', 1, 0)", [])?
     print("yangilash", migrate.ready(db)?)
@@ -176,7 +176,7 @@ fn upgrade(url: str, dir: str) -> Result[void] {
 
 fn clean(url: str) -> Result[void] {
     let db = sql.open(url)?
-    for t in ["users", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_verified", "astra_totp", "astra_codes", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache"] { db.exec("drop table if exists {t}", [])? }
+    for t in ["users", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_verified", "astra_totp", "astra_codes", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache", "astra_messages", "astra_limits"] { db.exec("drop table if exists {t}", [])? }
     db.close()
     return ok()
 }

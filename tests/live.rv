@@ -1,0 +1,196 @@
+// Ikkita server, bitta baza: xabar va so'rov cheklovi umumiy. Dastur o'zini `serve` bilan ikki marta yoqadi.
+import astra/app
+import astra/live
+import astra/migrate
+import crypto
+import fs
+import http
+import os
+import sql
+import web
+
+struct Say { text: str, undo: bool }
+
+fn say(c: app.Ctx, s: Say) -> Result[web.Reply] {
+    let r: Result[void] = c.db.tx(fn(d: sql.Db, x: app.Ctx) -> Result[void] {
+        var inside = x
+        inside.db = d
+        inside.publish("xona", "ichida {s.text}")?
+        return if s.undo { err("bekor") } else { ok() }
+    }, c)
+    if not s.undo { r? }
+    c.publish("xona", s.text)?
+    return web.text(200, "ok")
+}
+
+fn listen(c: app.Ctx) -> Result[web.Reply] {
+    return web.events(fn(out: web.Stream) -> Result[void] {
+        out.join("xona")
+        out.event("", "tayyor", "")
+        out.wait()
+        return ok()
+    })
+}
+
+fn build() -> Result[app.App] {
+    var a = app.new()?
+    a.port = 0
+    a.form("/say", say)
+    a.page("/listen", listen)
+    a.page("/few", fn(c: app.Ctx) -> Result[web.Reply] {
+        c.allow("kam", 3, 60)?
+        return web.text(200, "ok")
+    })
+    return ok(a)
+}
+
+fn sh(text: str) -> Result[void] {
+    let code = os.run("sh", ["-c", text])?
+    return if code == 0 { ok() } else { err("sh: {code}: {text}") }
+}
+
+fn serve(dir: str, name: str, done: Channel[bool]) { done.send(sh("echo $$ > {dir}/{name}.pid; cd {dir} && exec /proc/$PPID/exe serve > {name}.log 2>&1").is_ok()) }
+
+fn base(log: str) -> Result[str] {
+    for _ in 0..500 {
+        for line in fs.read(log).or_else("").split("\n") {
+            if line.starts_with("http://") { return ok(line.replace("localhost", "127.0.0.1")) }
+        }
+        os.sleep(0.02)
+    }
+    return err("server yoqilmadi: {fs.read(log).or_else("")}")
+}
+
+// Kelgan xabarlarni `tamom` gacha yig'adi.
+fn hear(url: str, ready: Channel[bool], out: Channel[str]) {
+    var all: List[str] = []
+    match http.stream("GET", "{url}/listen", {}, "", 20.0) {
+        ok(s) => {
+            while true {
+                match s.event().or_else(none) {
+                    some(e) => {
+                        if e.data == "tayyor" { ready.send(true) } else { all.push(e.data) }
+                        if e.data == "tamom" { break }
+                    }
+                    none => {
+                        all.push("UZILDI")
+                        break
+                    }
+                }
+            }
+            s.close()
+        }
+        err(e) => all.push(e.message)
+    }
+    all.sort()
+    out.send(all.join(", "))
+}
+
+fn post(url: str, body: str) -> Result[int] {
+    return ok(http.request("POST", "{url}/say", {"Content-Type": "application/x-www-form-urlencoded"}, body, 10.0)?.status)
+}
+
+fn two(dir: str, url: str) -> Result[void] {
+    fs.write("{dir}/.env", "DATABASE_URL={url}\nCHANNELS=database\nLIMITS=database\n")?
+    let done: Channel[bool] = channel(2)
+    for n in ["bir", "ikki"] { spawn serve(dir, n, done) }
+    let one = base("{dir}/bir.log")?
+    let other = base("{dir}/ikki.log")?
+    let ready: Channel[bool] = channel(2)
+    let first: Channel[str] = channel(1)
+    let second: Channel[str] = channel(1)
+    spawn hear(one, ready, first)
+    spawn hear(other, ready, second)
+    let _ = ready.recv()
+    let _ = ready.recv()
+    print(post(one, "text=a")?, post(other, "text=b")?, post(one, "text=c&undo=on")?)
+    let db = sql.open(url)?
+    if db.kind() == "postgres" {
+        // Tinglovchi ulanishlari uzilsa, serverlar qayta ulanadi.
+        let _ = db.query("select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and query ilike 'listen%'", [])?
+    }
+    live.publish(db, "boshqa", "begona")?
+    live.publish(db, "xona", "ishchidan")?
+    os.sleep(if db.kind() == "postgres" { 1.6 } else { 0.6 })
+    live.publish(db, "xona", "tamom")?
+    print("bir:", first.recv().or_else(""))
+    print("ikki:", second.recv().or_else(""))
+    print(http.get("{one}/few")?.status, http.get("{other}/few")?.status, http.get("{one}/few")?.status, http.get("{other}/few")?.status, http.get("{one}/few")?.status)
+    for n in ["bir", "ikki"] { sh("kill -TERM $(cat {dir}/{n}.pid)")? }
+    print("to'xtadi", done.recv(), done.recv())
+    for n in ["bir", "ikki"] {
+        if fs.read("{dir}/{n}.log")?.contains("o'qilmadi") != (db.kind() == "postgres") { print(fs.read("{dir}/{n}.log")?) }
+    }
+    db.close()
+    return ok()
+}
+
+struct One { n: int }
+
+fn count(db: sql.Db, what: str) -> Result[int] {
+    let rows: List[One] = db.select("select {what} as n from astra_messages", [])?
+    return ok(rows[0].n)
+}
+
+fn texts(all: List[live.Message]) -> str { return all.map(fn(m: live.Message) -> str { return "{m.topic}:{m.body}" }).join(" ") }
+
+// Navbatdagi raqamni oladi, lekin qatorni keyin yozadi: kech yakunlangan tranzaksiya shunday ko'rinadi.
+fn order(url: str) -> Result[void] {
+    let db = sql.open(url)?
+    live.publish(db, "t", "eski")?
+    var e = live.ear(db, "men")?
+    print("boshida", e.poll(0.0)?.len)
+    live.send(db, "t", "meniki", "men")?
+    live.send(db, "t", "o'zganiki 🙂", "u")?
+    live.publish(db, "t", "")?
+    print(texts(e.poll(1.0)?), "|", texts(e.poll(1.1)?))
+    let last = count(db, "max(id)")?
+    let put = fn(id: int, text: str) -> Result[int] { return db.exec("insert into astra_messages(id, topic, body, sender, at) values(?, 't', ?, '', 9999999999)", [id, text]) }
+    put(last + 5, "keyingi")?
+    print(texts(e.poll(2.0)?))
+    put(last + 3, "kechikkan")?
+    print(texts(e.poll(3.0)?), "|", texts(e.poll(11.5)?))
+    put(last + 4, "yana kechikkan")?
+    print(texts(e.poll(11.9)?), "|", texts(e.poll(30.0)?), "|", texts(e.poll(31.0)?))
+    put(last + 1, "juda kech")?
+    print("o'tib ketdi", e.poll(32.0)?.len)
+    for i in 0..450 { put(last + 10 + i, "{i}")? }
+    print("ko'p", e.poll(33.0)?.len, e.poll(34.0)?.len)
+    db.exec("update astra_messages set at = 1 where id <= ?", [last])?
+    live.clean(db)?
+    print("qoldi", count(db, "count(*)")?)
+    print(live.publish(db, "", "x"), live.publish(db, "x".repeat(191), "x").is_err())
+    db.close()
+    return ok()
+}
+
+fn clean(url: str) -> Result[void] {
+    let db = sql.open(url)?
+    for t in ["astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_verified", "astra_totp", "astra_codes", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache", "astra_messages", "astra_limits"] { db.exec("drop table if exists {t}", [])? }
+    db.close()
+    return ok()
+}
+
+fn check(dir: str, url: str) -> Result[void] {
+    clean(url)?
+    let db = sql.open(url)?
+    migrate.up(db, url, "{dir}/yoq")?
+    db.close()
+    two(dir, url)?
+    return order(url)
+}
+
+fn main() -> Result[void] {
+    if args().len > 0 { return build()?.run() }
+    let dir = "/tmp/astra-live-{crypto.token()}"
+    fs.mkdir(dir)?
+    let at = os.env("SQL_URL").or_else("sqlite::memory:")
+    let url = if at.contains(":memory:") { "sqlite:{dir}/app.db" } else { at }
+    let r = check(dir, url)
+    for n in ["bir", "ikki"] { let _ = sh("kill -KILL $(cat {dir}/{n}.pid) 2>/dev/null") }
+    sh("rm -rf {dir}")?
+    clean_if(at)?
+    return r
+}
+
+fn clean_if(at: str) -> Result[void] { return if at.contains(":memory:") { ok() } else { clean(at) } }

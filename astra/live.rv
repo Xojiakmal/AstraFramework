@@ -1,0 +1,145 @@
+// Real vaqt xabarlari serverlar orasida: `CHANNELS=database` bo'lsa, xabar baza orqali hamma jarayonga yetadi.
+// PostgreSQL'da `LISTEN/NOTIFY` uyg'otadi, boshqa bazalarda jadval soniyasiga to'rt marta qaraladi.
+import astra/date
+import astra/watch
+import json
+import memo
+import os
+import sql
+import web
+
+let _CHANNEL = "astra_live"
+
+// Kech yakunlangan tranzaksiyaning raqami oldingilardan kichik bo'ladi: shuncha soniya kutib turiladi.
+let _LATE = 10.0
+
+// Xabar shuncha soniyadan keyin jadvaldan o'chiriladi.
+let _KEEP = 300
+
+struct Id { id: int }
+
+struct Message { id: int, topic: str, body: str, sender: str }
+
+// Ishchi, buyruq yoki vazifadan hamma serverdagi ulanishlarga: `live.publish(j.db, "chat", text)?`.
+// Ochiq tranzaksiyada xabar u saqlangandan keyin ketadi. Handler'da `c.publish` qulayroq.
+fn publish(db: sql.Db, topic: str, text: str) -> Result[void] { return send(db, topic, text, "") }
+
+// `sender` xabarni o'z ulanishlariga allaqachon tarqatgan jarayon: u buni ikkinchi marta yubormaydi.
+fn send(db: sql.Db, topic: str, text: str, sender: str) -> Result[void] {
+    if topic == "" or topic.len > 190 { return err("kanal nomi 1..190 bayt bo'lsin") }
+    let row = Message(id: 0, topic: topic, body: text, sender: sender)
+    if db.kind() != "postgres" { return _write(db, row) }
+    return db.tx(fn(d: sql.Db, m: Message) -> Result[void] {
+        _write(d, m)?
+        let _ = d.query("select 1 as n from (select pg_notify('{_CHANNEL}', '')) x", [])?
+        return ok()
+    }, row)
+}
+
+fn _write(db: sql.Db, m: Message) -> Result[void] {
+    db.exec("insert into astra_messages(topic, body, sender, at) values(?, ?, ?, ?)", [m.topic, m.body, m.sender, date.now()])?
+    return ok()
+}
+
+fn clean(db: sql.Db) -> Result[void] {
+    db.exec("delete from astra_messages where at < ?", [date.now() - _KEEP])?
+    return ok()
+}
+
+struct Ear {
+    _db: sql.Db
+    _me: str
+    // Shu raqamgacha hammasi ko'rilgan, undan keyingilarning qachon ko'rilgani `_seen` da.
+    _floor: int
+    _seen: Map[int, float]
+}
+
+// Shu paytdan keyingi xabarlarni eshitadi. `me` yuborganlari qaytarilmaydi.
+fn ear(db: sql.Db, me: str) -> Result[Ear] {
+    let last: List[Id] = db.select("select id from astra_messages order by id desc limit 1", [])?
+    return ok(Ear(_db: db, _me: me, _floor: if last.len == 0 { 0 } else { last[0].id }, _seen: {}))
+}
+
+// Yangi xabarlar, har biri bir marta. `now` soniyada, faqat oldinga yuradigan soat.
+fn Ear.poll(inout self, now: float) -> Result[List[Message]] {
+    let ids: List[Id] = self._db.select("select id from astra_messages where id > ? order by id", [self._floor])?
+    var fresh: List[json.Json] = []
+    for x in ids {
+        if not self._seen.has(x.id) { fresh.push(x.id) }
+    }
+    var out: List[Message] = []
+    var i = 0
+    while i < fresh.len {
+        let part = fresh.slice(i, min(i + 200, fresh.len))
+        let marks = ", ?".repeat(part.len).slice(2, part.len * 3)
+        let rows: List[Message] = self._db.select("select id, topic, body, sender from astra_messages where id in ({marks}) order by id", part)?
+        for m in rows {
+            if m.sender == "" or m.sender != self._me { out.push(m) }
+        }
+        i += part.len
+    }
+    // Hamma o'qish o'tgandan keyingina belgilanadi: xatoda xabar yo'qolmaydi.
+    for x in ids {
+        if not self._seen.has(x.id) { self._seen[x.id] = now }
+    }
+    for x in ids {
+        if now - self._seen[x.id] < _LATE { break }
+        self._floor = x.id
+    }
+    var left: Map[int, float] = {}
+    for id, at in self._seen {
+        if id > self._floor { left[id] = at }
+    }
+    self._seen = left
+    return ok(out)
+}
+
+// `stop` ga xabar kelguncha ishlaydi: kelganlarni shu jarayondagi ulanishlarga tarqatadi. Baza uzilsa, qayta ulanadi.
+fn listen(start: Ear, log_json: bool, stop: Channel[bool], done: Channel[bool]) {
+    var e = start
+    while true {
+        match _hear(&e, stop) {
+            ok => break
+            err(x) => watch.say(log_json, "xabarlar bazadan o'qilmadi", {"error": x.message})
+        }
+        if stop.try_recv().is_some() { break }
+        os.sleep(1.0)
+    }
+    done.send(true)
+}
+
+fn _hear(inout e: Ear, stop: Channel[bool]) -> Result[void] {
+    if e._db.kind() != "postgres" {
+        while stop.try_recv().is_none() {
+            _spread(&e)?
+            os.sleep(0.25)
+        }
+        return ok()
+    }
+    let l = e._db.listen(_CHANNEL)?
+    let r = _wait(&e, l, stop)
+    l.close()
+    return r
+}
+
+fn _wait(inout e: Ear, l: sql.Listener, stop: Channel[bool]) -> Result[void] {
+    var last = 0.0
+    while stop.try_recv().is_none() {
+        // Uyg'otish yo'qolsa ham, xabar 5 soniyadan kech qolmaydi.
+        if l.next(0.25)?.is_some() {
+            while l.next(0.0)?.is_some() {}
+            last = 0.0
+        }
+        if last == 0.0 or os.clock() - last > 5.0 {
+            _spread(&e)?
+            last = os.clock()
+        }
+    }
+    return ok()
+}
+
+fn _spread(inout e: Ear) -> Result[void] {
+    for m in e.poll(os.clock())? { web.publish(m.topic, m.body) }
+    if memo.claim("astra-live-clean", "1", 60.0) { clean(e._db)? }
+    return ok()
+}
