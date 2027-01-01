@@ -1,6 +1,7 @@
 // O'lchov ilovasi: hamma so'rov ORM orqali, Laravel va Django'dagi kabi.
 import astra/app
 import astra/orm
+import json
 import os
 import sql
 import web
@@ -55,6 +56,29 @@ fn updates(c: app.Ctx, q: Count) -> Result[List[World]] {
     return ok(rows)
 }
 
+// Har xil `id` lar, o'sish tartibida: parallel so'rovlar bir-birini kutib qotib qolmaydi.
+fn picks(n: int) -> List[int] {
+    var s = seed()
+    var seen: Map[int, bool] = {}
+    while seen.len < n { seen[random(&s)] = true }
+    var ids = seen.keys()
+    ids.sort()
+    return ids
+}
+
+fn bulk(c: app.Ctx, q: Count) -> Result[List[World]] {
+    var s = seed()
+    var rows: List[World] = []
+    for id in picks(q.n) { rows.push(worlds(c.db).find(id)?) }
+    var changes: List[json.Json] = []
+    for i in 0..rows.len {
+        rows[i].randomnumber = random(&s)
+        changes.push({"id": rows[i].id, "randomnumber": rows[i].randomnumber})
+    }
+    worlds(c.db).update_all(changes)?
+    return ok(rows)
+}
+
 fn fortunes(c: app.Ctx) -> Result[web.Reply] {
     var rows = stories(c.db).all()?
     rows.push(Fortune(id: 0, message: "Additional fortune added at request time."))
@@ -70,6 +94,7 @@ fn main() -> Result[void] {
     a.get("/db", one)
     a.get_with("/queries", queries)
     a.get_with("/updates", updates)
+    a.get_with("/bulk", bulk)
     a.page("/fortunes", fortunes)
     return a.serve()
 }

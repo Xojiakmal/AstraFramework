@@ -26,27 +26,30 @@ Shu bitta funksiya JSON yoki formani o'qiydi, tekshiradi, bazaga yozadi, javob q
 
 ## Ichida nima bor
 
-- Yo'llar, middleware, shablonlar, formalar, WebSocket
-- ORM: SQLite, PostgreSQL, MySQL/MariaDB, yashirin so'rovlarsiz
+- Yo'llar, middleware, shablonlar, formalar, WebSocket, oqimli javob va SSE
+- Fayl yuklash, lokal papka va S3 ombori
+- ORM: SQLite, PostgreSQL, MySQL/MariaDB, yashirin so'rovlarsiz; ommaviy yozish, kursorli sahifalash, yumshoq o'chirish
 - Struct'dan o'zi yoziladigan migratsiyalar
 - Ro'yxatdan o'tish, Google va GitHub bilan kirish, ikki bosqichli kirish, parolni tiklash, API kalitlari, rollar va ruxsat qoidalari
 - CSP, imzolangan havolalar, `/health`, `/ready`, Prometheus metrikalari, sekin SQL logi
-- Navbat, takrorlanadigan ishlar, email, kesh
+- Navbat, takrorlanadigan ishlar, email, kesh; bir necha server uchun umumiy xabar va so'rov cheklovi
+- Xabarlar o'zbek, ingliz va rus tillarida
 - OpenAPI hujjati, sinab ko'rish sahifasi va tipli TypeScript mijoz
 - Yangi loyihada AI yordamchilar uchun `AGENTS.md`
 - Tarmoqsiz, tranzaksiyadagi testlar
 
 ## Tezlik
 
-Bir xil ilova, bitta mashina, bitta PostgreSQL, hammasi ORM orqali. So'rov/s, 2027-01-01, AMD Ryzen 7 PRO 5850U (serverga 8 oqim, bazaga 4 oqim ajratilgan):
+Bir xil ilova, bitta mashina, bitta PostgreSQL, hammasi ORM orqali. So'rov/s, 2027-01-02, AMD Ryzen 7 PRO 5850U (serverga 8 oqim, bazaga 4 oqim ajratilgan):
 
 | Test | Astra | Eng tez Laravel 13 | Eng tez Django 6.1 | Eng yaxshisidan |
 |---|---:|---:|---:|---:|
-| JSON | 207335 | 8304 | 15408 | 13.5 baravar |
-| 1 so'rov | 71772 | 5419 | 5445 | 13.2 baravar |
-| 20 so'rov | 4030 | 955 | 672 | 4.2 baravar |
-| Fortunes (HTML) | 75557 | 4675 | 4220 | 16.2 baravar |
-| 20 yangilash | 1648 | 457 | 352 | 3.6 baravar |
+| JSON | 249026 | 8257 | 15617 | 15.9 baravar |
+| 1 so'rov | 71780 | 5389 | 5060 | 13.3 baravar |
+| 20 so'rov | 4012 | 964 | 635 | 4.2 baravar |
+| Fortunes (HTML) | 74953 | 4640 | 4112 | 16.2 baravar |
+| 20 yangilash | 1611 | 463 | 333 | 3.5 baravar |
+| 20 o'qish, ommaviy yozish | 3210 | 854 | 395 | 3.8 baravar |
 
 Noutbukdagi bir martalik o'lchov. Shartlar, hamma variantlar va o'zingiz o'lchash uchun buyruqlar: [bench](bench/README.md).
 
@@ -69,6 +72,7 @@ astra new blog && cd blog && astra migrate && astra serve
 - [Navbat, jadval, email va kesh](docs/fon.md)
 - [Testlar](docs/test.md)
 - [Serverga qo'yish](docs/serverga.md)
+- [0.1 dan 0.2 ga o'tish](docs/yangilash.md)
 - [Namuna: blog](examples/blog)
 
 ## Framework'ning o'zini sinash

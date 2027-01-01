@@ -13,7 +13,9 @@ import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TESTS = {"json": "/json", "1 so'rov": "/db", "20 so'rov": "/queries?n=20", "fortunes": "/fortunes", "20 yangilash": "/updates?n=20"}
+TESTS = {"json": "/json", "1 so'rov": "/db", "20 so'rov": "/queries?n=20", "fortunes": "/fortunes", "20 yangilash": "/updates?n=20",
+         # 20 ta o'qish va bitta ommaviy yozish: Laravel `upsert`, Django `bulk_update`, Astra `update_all`.
+         "20 ommaviy": "/bulk?n=20"}
 DJ = ["astra-django"]
 OCTANE = "astra-octane php artisan octane:start --server=frankenphp --host=127.0.0.1 --port=8101 --admin-port=2101 --max-requests=100000000 --log-level=error".split()
 SERVERS = {
@@ -69,6 +71,7 @@ def verify(name, test, body):
         else:
             rows = d if isinstance(d, list) else [d]
             ok = len(rows) == (1 if test == "1 so'rov" else 20) and all(set(r) == {"id", "randomnumber"} for r in rows)
+            ok = ok and (test != "20 ommaviy" or len({r["id"] for r in rows}) == 20)
     if not ok:
         sys.exit(f"{name} / {test}: noto'g'ri javob: {body[:300]}")
 

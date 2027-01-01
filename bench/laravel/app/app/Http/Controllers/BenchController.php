@@ -51,4 +51,22 @@ class BenchController extends Controller
 
         return response()->json($rows);
     }
+
+    public function bulk(Request $request)
+    {
+        $ids = [];
+        while (count($ids) < (int) $request->query('n', 1)) {
+            $ids[mt_rand(1, 10000)] = true;
+        }
+        ksort($ids);
+        $rows = [];
+        foreach ($ids as $id => $_) {
+            $row = World::find($id);
+            $row->randomnumber = mt_rand(1, 10000);
+            $rows[] = $row;
+        }
+        World::upsert(array_map(fn ($r) => $r->getAttributes(), $rows), ['id'], ['randomnumber']);
+
+        return response()->json($rows);
+    }
 }

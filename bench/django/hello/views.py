@@ -1,5 +1,5 @@
 import os
-from random import randint
+from random import randint, sample
 
 from django.http import JsonResponse
 from django.shortcuts import render
@@ -41,6 +41,13 @@ if os.environ.get("ASYNC"):
             rows.append(row(w))
         return JsonResponse(rows, safe=False)
 
+    async def bulk(request):
+        rows = [await World.objects.aget(id=i) for i in sorted(sample(range(1, 10001), int(request.GET.get("n", 1))))]
+        for w in rows:
+            w.randomnumber = randint(1, 10000)
+        await World.objects.abulk_update(rows, ["randomnumber"])
+        return JsonResponse([row(w) for w in rows], safe=False)
+
 else:
 
     def json(request):
@@ -64,3 +71,10 @@ else:
             w.save(update_fields=["randomnumber"])
             rows.append(row(w))
         return JsonResponse(rows, safe=False)
+
+    def bulk(request):
+        rows = [World.objects.get(id=i) for i in sorted(sample(range(1, 10001), int(request.GET.get("n", 1))))]
+        for w in rows:
+            w.randomnumber = randint(1, 10000)
+        World.objects.bulk_update(rows, ["randomnumber"])
+        return JsonResponse([row(w) for w in rows], safe=False)
