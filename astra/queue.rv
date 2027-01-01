@@ -10,9 +10,6 @@ import os
 import sql
 import web
 
-// Band qilingan ish shuncha soniyadan keyin boshqa ishchiga o'tadi, tirik ishchi bu muddatni uzaytirib turadi.
-let _LEASE = 60
-
 // Qayta urinishdan foyda yo'qligini bildiruvchi kod.
 let STOP = -7901
 
@@ -92,7 +89,14 @@ struct Boss {
     zone: int
     // Bu nomdagi ishlarga tegilmaydi.
     skip: List[str]
+    // Band qilingan ish shuncha soniyadan keyin boshqa ishchiga o'tadi, bajarilayotganining muddati uzaytirib turiladi.
+    lease: int
+    // Shuncha soniyadan uzoq ishlaganining muddati uzaytirilmaydi, 0: chegarasiz.
+    limit: int
 }
+
+// Ishchi oqim hozir nima qilayotgani. `id` 0: bo'sh.
+struct Busy { id: int, name: str, from: int, late: bool }
 
 struct Spot { id: int, at: int, tries: int }
 
@@ -120,7 +124,7 @@ fn _claim(b: Boss, me: str, k: int) -> Result[Option[Row]] {
             for i in 0..spots.len {
                 // Har oqim o'z joyidan boshlaydi: bir-biriga urilmaydi.
                 let s = spots[(i + k) % spots.len]
-                if b.db.exec("update astra_jobs set worker = ?, tries = tries + 1, at = ? where id = ? and at = ? and tries = ?", [me, now + _LEASE, s.id, s.at, s.tries])? > 0 {
+                if b.db.exec("update astra_jobs set worker = ?, tries = tries + 1, at = ? where id = ? and at = ? and tries = ?", [me, now + b.lease, s.id, s.at, s.tries])? > 0 {
                     let rows: List[Row] = b.db.select("select id, queue, name, data, tries, most from astra_jobs where id = ?", [s.id])?
                     return ok(rows.get(0))
                 }
@@ -201,7 +205,27 @@ fn _log(b: Boss, text: str) {
     if b.log { print("{date.format(date.now(), b.zone, "%Y-%m-%d %H:%M:%S")} {text}") }
 }
 
-fn _worker(b: Boss, me: str, k: int, done: Channel[int]) {
+// Qutida faqat oxirgi holat turadi, yozuvchisi bitta.
+fn _tell(box: Channel[Busy], id: int, name: str) {
+    let _ = box.try_recv()
+    box.send(Busy(id: id, name: name, from: date.now(), late: false))
+}
+
+// Faqat bajarilayotgan ishlarning muddatini uzaytiradi: natijasi yozilmay qolgani abadiy band turmasin.
+fn _renew(b: Boss, me: str, busy: List[Busy], now: int) -> Result[void] {
+    var ids: List[json.Json] = []
+    for x in busy {
+        if x.id > 0 and not x.late { ids.push(x.id) }
+    }
+    if ids.len == 0 { return ok() }
+    var marks: List[str] = []
+    for _ in ids { marks.push("?") }
+    let head: List[json.Json] = [now + b.lease, me]
+    b.db.exec("update astra_jobs set at = ? where worker = ? and id in ({marks.join(", ")})", head + ids)?
+    return ok()
+}
+
+fn _worker(b: Boss, me: str, k: int, box: Channel[Busy], done: Channel[int]) {
     let desk = _desk(b)
     while not os.stopping() {
         var wait = 0.0
@@ -209,6 +233,7 @@ fn _worker(b: Boss, me: str, k: int, done: Channel[int]) {
             ok(x) => {
                 match x {
                     some(r) => {
+                        _tell(box, r.id, r.name)
                         let from = os.clock()
                         let res = desk._do(r)
                         let ms = int((os.clock() - from) * 1000.0)
@@ -225,6 +250,7 @@ fn _worker(b: Boss, me: str, k: int, done: Channel[int]) {
                             // Yozilmasa, muddati tugagach qayta bajariladi.
                             err(e) => _log(b, "! {r.name} #{r.id}: natija yozilmadi: {e.message}")
                         }
+                        _tell(box, 0, "")
                     }
                     none => {
                         if b.once { break }
@@ -246,6 +272,7 @@ fn _worker(b: Boss, me: str, k: int, done: Channel[int]) {
 // SIGTERM yoki Ctrl+C gacha ishlaydi, boshlangan ishlar tugashini kutadi. `tick` har daqiqada bir marta chaqiriladi (jadval).
 fn work(b: Boss, tick: fn(int) -> Result[void]) -> Result[void] {
     if b.threads < 1 { return err("oqimlar soni kamida 1 bo'lsin") }
+    if b.lease < 3 or b.limit < 0 { return err("ish muddati kamida 3 soniya, chegarasi manfiy emas bo'lsin") }
     let _ = os.stopping()
     let me = crypto.token()
     let done: Channel[int] = channel(b.threads)
@@ -254,6 +281,12 @@ fn work(b: Boss, tick: fn(int) -> Result[void]) -> Result[void] {
     var kept = date.now()
     var left = b.threads
     var started = false
+    var boxes: List[Channel[Busy]] = []
+    var busy: List[Busy] = []
+    for _ in 0..b.threads {
+        boxes.push(channel(1))
+        busy.push(Busy(id: 0, name: "", from: 0, late: false))
+    }
     while left > 0 {
         let now = date.now()
         if now / 60 != minute and now >= later and not os.stopping() {
@@ -266,12 +299,23 @@ fn work(b: Boss, tick: fn(int) -> Result[void]) -> Result[void] {
             }
         }
         if not started {
-            for k in 0..b.threads { spawn _worker(b, me, k, done) }
+            for k in 0..b.threads { spawn _worker(b, me, k, boxes[k], done) }
             started = true
         }
-        if now - kept >= _LEASE / 3 {
-            match b.db.exec("update astra_jobs set at = ? where worker = ?", [now + _LEASE, me]) {
-                ok(_) => kept = now
+        for k in 0..b.threads {
+            match boxes[k].try_recv() {
+                some(x) => busy[k] = x
+                none => {}
+            }
+            let x = busy[k]
+            if x.id > 0 and not x.late and b.limit > 0 and now - x.from >= b.limit {
+                busy[k].late = true
+                _log(b, "! {x.name} #{x.id}: {b.limit} soniyadan oshdi, endi boshqa ishchi ham boshlashi mumkin")
+            }
+        }
+        if now - kept >= b.lease / 3 {
+            match _renew(b, me, busy, now) {
+                ok() => kept = now
                 err(e) => {
                     _log(b, "! muddat uzaytirilmadi: {e.message}")
                     kept += 3

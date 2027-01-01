@@ -94,12 +94,19 @@ fn next(cron: str, after: int, zone: int) -> Result[int] {
     return err("jadval hech qachon kelmaydi: `{cron}`")
 }
 
+// Ro'yxatdan olib tashlangan ish yozuvi shuncha soniya kutadi: server yangilanayotganda eski va yangi dastur birga ishlaydi.
+let _GONE = 86400
+
 // Vaqti kelganlarini navbatga qo'yadi. Ishchi yoqilmagan paytda o'tib ketgani bir marta bajariladi.
 fn tick(db: sql.Db, tasks: List[Task], zone: int, now: int) -> Result[void] {
-    if tasks.len == 0 { return ok() }
     var old: Map[str, Row] = {}
     let rows: List[Row] = db.select("select name, cron, at from astra_schedule", [])?
     for r in rows { old[r.name] = r }
+    var alive: Map[str, bool] = {}
+    for t in tasks { alive[t.name] = true }
+    for r in rows {
+        if r.at <= now - _GONE and not alive.has(r.name) { db.exec("delete from astra_schedule where name = ? and at = ?", [r.name, r.at])? }
+    }
     for t in tasks {
         let want = "{zone} {t.cron}"
         let at = next(t.cron, now, zone)?

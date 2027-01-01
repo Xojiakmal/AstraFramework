@@ -34,6 +34,8 @@ fn add(a: app.App) -> Result[app.App] {
 - Ish bazada turadi. Tranzaksiya ichida qo'yilsa, u bekor bo'lganda ish ham yo'qoladi.
 - Xato bo'lsa, oraliqni uzaytirib qayta uriniladi (odatda 5 marta), keyin `astra failed` ro'yxatiga o'tadi. `astra retry ID` qaytaradi.
 - **Ish kamida bir marta bajariladi.** Ishchi o'rtada o'chib qolsa, ish boshidan boshlanadi, shuning uchun ikki marta bajarilishi zarar qilmaydigan qilib yozing.
+- Ish kamida bir marta bajariladi: ishchi o'lib qolsa yoki natija bazaga yozilmasa, ish bir daqiqadan keyin qaytadan boshlanadi. Shuning uchun u ikki marta bajarilsa ham zarar qilmasin.
+- Bitta ishga bir soat beriladi, `--limit SONIYA` yoki `a.job_limit` bilan o'zgaradi (0: chegarasiz). Vaqti o'tgan ish to'xtatilmaydi (oqimni majburan uzib bo'lmaydi), lekin uni boshqa ishchi ham boshlashi mumkin va jurnalga yoziladi.
 - Boshqa navbatlar: `astra work --queue muhim,default,sekin`. Chapdagisi bo'shamaguncha o'ngdagisiga o'tilmaydi.
 
 ## Jadval

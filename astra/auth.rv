@@ -13,6 +13,11 @@ let _DAYS = 90
 // Yo'q foydalanuvchi uchun ham parol tekshiriladi: javob vaqti login borligini bildirmaydi.
 let _DUMMY = "astra-hech-kimning-paroli"
 
+// Bitta so'rovda egasi bir marta qidiriladi, natijasi `web.keep` da shu nom bilan turadi.
+let _USER = "astra-user"
+
+fn _roles_key(user: int) -> str { return "astra-roles {user}" }
+
 struct Seen { user_id: int, seen: int }
 
 struct Hash { user_id: int, hash: str }
@@ -50,6 +55,7 @@ fn open(db: sql.Db, user: int) -> Result[str] {
 fn login(db: sql.Db, r: web.Req, user: int, inout rep: web.Reply) -> Result[void] {
     let old = _session(r)
     if old != "" { db.exec("delete from astra_sessions where token = ?", [old])? }
+    web.drop(_USER)
     rep.cookie(_cookie_name(r), open(db, user)?, _DAYS)
     return ok()
 }
@@ -57,6 +63,7 @@ fn login(db: sql.Db, r: web.Req, user: int, inout rep: web.Reply) -> Result[void
 fn logout(db: sql.Db, r: web.Req, inout rep: web.Reply) -> Result[void] {
     let old = _session(r)
     if old != "" { db.exec("delete from astra_sessions where token = ?", [old])? }
+    web.drop(_USER)
     rep.cookie(_cookie_name(r), "", 0 - 1)
     return ok()
 }
@@ -64,6 +71,7 @@ fn logout(db: sql.Db, r: web.Req, inout rep: web.Reply) -> Result[void] {
 // Hamma qurilmadan chiqaradi. API tokenlar qoladi.
 fn logout_all(db: sql.Db, user: int) -> Result[void] {
     db.exec("delete from astra_sessions where user_id = ?", [user])?
+    web.drop(_USER)
     return ok()
 }
 
@@ -79,6 +87,19 @@ fn clean(db: sql.Db) -> Result[void] {
 // So'rov egasining raqami: `Authorization: Bearer ...` yoki sessiya cookie'si bo'yicha. Kirmagan bo'lsa, 401.
 // `table`: foydalanuvchilar jadvali, undan o'chirilgan odamning sessiya va tokeni ham ishlamaydi. Bo'sh bo'lsa, tekshirilmaydi.
 fn user(db: sql.Db, table: str, r: web.Req) -> Result[int] {
+    let head = "{table} "
+    match web.kept(_USER) {
+        some(s) => {
+            if s.starts_with(head) { return ok(s.slice(head.len, s.len).to_int().or_else(0)) }
+        }
+        none => {}
+    }
+    let id = _find(db, table, r)?
+    web.keep(_USER, "{head}{id}")
+    return ok(id)
+}
+
+fn _find(db: sql.Db, table: str, r: web.Req) -> Result[int] {
     let now = orm.now()
     let alive = fn(of: str) -> str { return if table == "" { "" } else { " and exists(select 1 from \"{table}\" where \"{table}\".id = {of}.user_id)" } }
     match r.header("authorization") {
@@ -105,7 +126,10 @@ fn user(db: sql.Db, table: str, r: web.Req) -> Result[int] {
 // Parolni qo'yadi yoki almashtiradi. Eski sessiyalar yopiladi, API tokenlar qoladi (`revoke_all`).
 fn set_password(db: sql.Db, user: int, password: str) -> Result[void] {
     if password == "" { return err("parol bo'sh bo'lmasin") }
-    let hash = crypto.hash_password(password)
+    return _put_password(db, user, crypto.hash_password(password))
+}
+
+fn _put_password(db: sql.Db, user: int, hash: str) -> Result[void] {
     return db.tx(fn(d: sql.Db, h: str) -> Result[void] {
         d.exec("delete from astra_passwords where user_id = ?", [user])?
         d.exec("insert into astra_passwords(user_id, hash) values(?, ?)", [user, h])?
@@ -160,21 +184,28 @@ fn ticket(db: sql.Db, user: int, purpose: str, seconds: int) -> Result[str] {
     }, t)
 }
 
+fn _stale() -> Result[int] { return web.fail(400, "Havola eskirgan yoki ishlatilgan") }
+
 // Kalit egasining raqami. Kalit shu chaqiruvda sarflanadi, yaroqsizi 400 beradi.
 fn redeem(db: sql.Db, purpose: str, token: str) -> Result[int] {
     return db.tx(fn(d: sql.Db, hash: str) -> Result[int] {
         let rows: List[Seen] = d.select("select user_id, 0 as seen from astra_tickets where token = ? and purpose = ? and until > ?", [hash, purpose, orm.now()])?
         // Bir vaqtda kelgan ikki so'rovdan bittasi o'chira oladi.
-        if rows.len == 0 or d.exec("delete from astra_tickets where token = ?", [hash])? == 0 { return web.fail(400, "Havola eskirgan yoki ishlatilgan") }
+        if rows.len == 0 or d.exec("delete from astra_tickets where token = ?", [hash])? == 0 { return _stale() }
         return ok(rows[0].user_id)
     }, crypto.sha256(token))
 }
 
 // `ticket(db, user, "reset", ...)` kaliti bilan yangi parol qo'yadi, hamma qurilmadan chiqaradi, foydalanuvchi raqamini qaytaradi.
 fn reset(db: sql.Db, token: str, password: str) -> Result[int] {
+    if password == "" { return err("parol bo'sh bo'lmasin") }
+    // Yaroqsiz kalit uchun sekin xesh hisoblanmaydi.
+    if db.query("select 1 as n from astra_tickets where token = ? and purpose = 'reset' and until > ?", [crypto.sha256(token), orm.now()])?.len == 0 { return _stale() }
+    // Tranzaksiyadan oldin: baza shu payt band turmasin.
+    let hash = crypto.hash_password(password)
     return db.tx(fn(d: sql.Db, t: str) -> Result[int] {
         let user = redeem(d, "reset", t)?
-        set_password(d, user, password)?
+        _put_password(d, user, hash)?
         return ok(user)
     }, token)
 }
@@ -192,10 +223,14 @@ fn token(db: sql.Db, user: int, name: str, days: int) -> Result[str] {
 fn tokens(db: sql.Db, user: int) -> Result[List[Token]] { return db.select("select id, name, at, until from astra_tokens where user_id = ? order by id", [user]) }
 
 // Bekor qilingan bo'lsa, true. Birovning tokeniga tegmaydi.
-fn revoke(db: sql.Db, user: int, id: int) -> Result[bool] { return ok(db.exec("delete from astra_tokens where id = ? and user_id = ?", [id, user])? > 0) }
+fn revoke(db: sql.Db, user: int, id: int) -> Result[bool] {
+    web.drop(_USER)
+    return ok(db.exec("delete from astra_tokens where id = ? and user_id = ?", [id, user])? > 0)
+}
 
 fn revoke_all(db: sql.Db, user: int) -> Result[void] {
     db.exec("delete from astra_tokens where user_id = ?", [user])?
+    web.drop(_USER)
     return ok()
 }
 
@@ -205,23 +240,28 @@ fn grant(db: sql.Db, user: int, role: str) -> Result[void] {
     return db.tx(fn(d: sql.Db, r: str) -> Result[void] {
         ungrant(d, user, r)?
         d.exec("insert into astra_roles(user_id, role) values(?, ?)", [user, r])?
+        web.drop(_roles_key(user))
         return ok()
     }, role)
 }
 
 fn ungrant(db: sql.Db, user: int, role: str) -> Result[void] {
     db.exec("delete from astra_roles where user_id = ? and role = ?", [user, role])?
+    web.drop(_roles_key(user))
     return ok()
 }
 
-fn has_role(db: sql.Db, user: int, role: str) -> Result[bool] {
-    return ok(db.query("select 1 as n from astra_roles where user_id = ? and role = ?", [user, role])?.len > 0)
-}
+fn has_role(db: sql.Db, user: int, role: str) -> Result[bool] { return ok(roles(db, user)?.contains(role)) }
 
 fn roles(db: sql.Db, user: int) -> Result[List[str]] {
+    match web.kept(_roles_key(user)) {
+        some(s) => return json.decode(s)
+        none => {}
+    }
     let rows: List[RoleName] = db.select("select role from astra_roles where user_id = ? order by role", [user])?
     var out: List[str] = []
     for r in rows { out.push(r.role) }
+    web.keep(_roles_key(user), json.encode(out))
     return ok(out)
 }
 
@@ -229,6 +269,8 @@ fn roles(db: sql.Db, user: int) -> Result[List[str]] {
 fn forget(db: sql.Db, user: int) -> Result[void] {
     return db.tx(fn(d: sql.Db, u: int) -> Result[void] {
         for t in ["sessions", "tokens", "passwords", "roles", "tickets"] { d.exec("delete from astra_{t} where user_id = ?", [u])? }
+        web.drop(_USER)
+        web.drop(_roles_key(u))
         return ok()
     }, user)
 }

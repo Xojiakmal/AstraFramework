@@ -57,6 +57,22 @@ fn logout(c: app.Ctx) -> Result[web.Reply] {
     return ok(rep)
 }
 
+// Egasi va rollari bitta so'rovda bir marta o'qiladi, o'zgartirilsa yangilanadi.
+fn once(c: app.Ctx) -> Result[str] {
+    let id = c.user()?
+    var out = "{c.can("x")?}"
+    c.db.exec("delete from astra_sessions where user_id = ?", [id])?
+    c.db.exec("insert into astra_roles(user_id, role) values(?, 'x')", [id])?
+    out += " {c.user()? == id} {c.can("x")?}"
+    auth.ungrant(c.db, id, "x")?
+    auth.grant(c.db, id, "x")?
+    out += " {c.can("x")?}"
+    auth.ungrant(c.db, id, "x")?
+    out += " {c.can("x")?}"
+    auth.logout_all(c.db, id)?
+    return ok("{out} {c.user().is_err()}")
+}
+
 fn find(c: app.Ctx, s: Search) -> Result[orm.Page[Post]] { return posts(c.db).search(["title"], s.q).order("id").page(s.page, 2) }
 
 fn create(c: app.Ctx, n: NewPost) -> Result[Post] {
@@ -110,6 +126,7 @@ fn build(x: app.App) -> Result[app.App] {
     a.form("/login", login)
     a.route("POST", "/logout", logout)
     a.post("/users", sign_up)
+    a.get("/once", once)
     a.page("/boom", fn(c: app.Ctx) -> Result[web.Reply] { return err("ichki sir") })
     a.group("/api", api)?
     return ok(a)
@@ -168,6 +185,7 @@ fn flow(t: test.Client) -> Result[void] {
     print(all[0].name, auth.revoke(t.db, id + 1, all[0].id)?, auth.revoke(t.db, id, all[0].id)?)
     print(t.request("GET", "/api", {"Authorization": "Bearer {key}"}, "")?.status)
 
+    print(t.as_user(id)?.get("/once")?.body)
     let gone = u.request("POST", "/logout", {}, "")?
     print(gone.status, u.get("/api")?.status, u.keep(gone).get("/api")?.status)
     let again = t.as_user(id)?

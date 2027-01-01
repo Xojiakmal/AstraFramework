@@ -210,14 +210,15 @@ fn Table[T].exists(self) -> Result[bool] {
     return ok(self.db.query("select 1 as n from \"{self.name}\"{self._filter()} limit 1", self._params)?.len > 0)
 }
 
-// Sahifalab: `number` 1 dan boshlanadi. Tartib oxiriga `id` qo'shiladi: teng qatorlar sahifadan sahifaga sakramaydi.
+// Sahifalab: `number` 1 dan boshlanadi. Tartib oxiriga `id`, u bo'lmasa, hamma ustun qo'shiladi: teng qatorlar sahifadan sahifaga sakramaydi.
 fn Table[T].page(self, number: int, size: int) -> Result[Page[T]] {
     if size < 1 { return err("{self.name}: sahifa hajmi kamida 1 bo'lishi kerak") }
     let total = self.count()?
     let pages = max(1, (total + size - 1) / size)
     let at = min(max(number, 1), pages)
     var t = self
-    if self._order == "" { t = self.order("id") } else if self._kind("id") != "" and not self._order.contains(self._col("id")) { t._order = "{self._order}, {self._col("id")}" }
+    let last = if self._kind("id") != "" { self._col("id") } else { self._cols }
+    if self._order == "" { t._order = last } else if not self._order.contains(last) { t._order = "{self._order}, {last}" }
     return ok(Page(items: t.skip((at - 1) * size).limit(size).all()?, total: total, page: at, pages: pages))
 }
 

@@ -30,6 +30,7 @@ fn build(start: app.App) -> Result[app.App] {
 
 // Kirgan odam hamma shablonda `me` nomi bilan ko'rinadi.
 fn me(c: app.Ctx, next: fn(app.Ctx) -> Result[web.Reply]) -> Result[web.Reply] {
+    if c.req.path.starts_with("/static/") { return next(c) }
     var x = c
     match c.user() {
         ok(id) => x.vars["me"] = user.table(c.db).find(id)?

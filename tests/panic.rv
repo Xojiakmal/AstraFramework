@@ -22,7 +22,9 @@ fn boss(db: sql.Db, handlers: List[queue.Handler]) -> Result[queue.Boss] {
         once: true,
         log: false,
         zone: 0,
-        skip: []
+        skip: [],
+        lease: 60,
+        limit: 0
     ))
 }
 

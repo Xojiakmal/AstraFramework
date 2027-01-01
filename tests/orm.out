@@ -61,6 +61,7 @@ err(Error(message: "posts: `tags` maydoni `json` turida, berilgan qiymat unga mo
 ok(Link(post_id: 7000, tag_id: 1)) ok(1)
 true
 ok(User(id: 9000, name: "aniq"))
+[1, 2, 3, 4, 5] 1 5
 true
 1200 8800 9999
 true true

@@ -168,4 +168,4 @@ fn add(a: app.App) -> Result[app.App] {
 
 ## Hujjat
 
-`a.docs("/docs")` hamma JSON yo'lini ko'rsatadigan va shu yerdan sinab ko'radigan sahifani ochadi, `/docs/openapi.json` boshqa dasturlar uchun. Yopiq qilish uchun uni `need_user()` li guruh ichida chaqiring.
+`a.docs("/docs")` hamma JSON yo'lini ko'rsatadigan va shu yerdan sinab ko'radigan sahifani ochadi, `/docs/openapi.json` boshqa dasturlar uchun. Yangi loyihada u faqat `astra serve` da ochiq (`if a.dev`). Serverda ochib, lekin yopiq qilish uchun uni `need_user()` li guruh ichida chaqiring.

@@ -23,7 +23,9 @@ fn boss(db: sql.Db, handlers: List[queue.Handler]) -> Result[queue.Boss] {
         once: true,
         log: false,
         zone: 0,
-        skip: []
+        skip: [],
+        lease: 60,
+        limit: 0
     ))
 }
 
@@ -118,6 +120,46 @@ fn dead(db: sql.Db) -> Result[void] {
     return ok()
 }
 
+struct At { at: int }
+
+fn held(j: queue.Job) -> Result[bool] {
+    let r: List[At] = j.db.select("select at from astra_jobs where id = ?", [j.id])?
+    return ok(r[0].at > int(os.time()))
+}
+
+// Natijasi yozilmagan ish ishchi tirik bo'lsa ham bo'shaydi, bajarilayotgani band turadi, vaqti o'tgani esa yo'q.
+fn lease(db: sql.Db) -> Result[void] {
+    var b = boss(db, [
+        queue.Handler(name: "yozilmas", run: fn(j: queue.Job, data: json.Json) -> Result[void] {
+            if j.tries == 1 {
+                j.db.exec("alter table astra_failed rename to astra_hidden", [])?
+                return queue.give_up("bir")
+            }
+            j.db.exec("alter table astra_hidden rename to astra_failed", [])?
+            print("yana", j.tries)
+            return ok()
+        }),
+        queue.Handler(name: "uzoq", run: fn(j: queue.Job, data: json.Json) -> Result[void] {
+            os.sleep(5.0)
+            print("band", held(j)?, j.tries)
+            return ok()
+        })
+    ])?
+    b.threads = 2
+    b.lease = 3
+    queue.push(db, "yozilmas", {})?
+    queue.push(db, "uzoq", {})?
+    queue.work(b, idle)?
+    print("qoldi", count(db, "astra_jobs")?, count(db, "astra_failed")?)
+    b.limit = 1
+    queue.push(db, "uzoq", {})?
+    queue.work(b, idle)?
+    print("qoldi", count(db, "astra_jobs")?, count(db, "astra_failed")?)
+    b.lease = 1
+    print(queue.work(b, idle))
+    return ok()
+}
+
 fn order(db: sql.Db) -> Result[void] {
     let say = queue.Handler(name: "de", run: fn(j: queue.Job, data: json.Json) -> Result[void] {
         print("de", data.as_str().or_else("?"))
@@ -163,6 +205,7 @@ fn main() -> Result[void] {
     once(db)?
     failing(db)?
     dead(db)?
+    lease(db)?
     order(db)?
     fs.remove(dir)?
     db.close()

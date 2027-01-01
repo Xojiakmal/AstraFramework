@@ -1,0 +1,38 @@
+# Har push va pull request: beshta bazada sanitizer bilan, CLI, hujjat namunalari va blog.
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [bazalar, qolgani]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: Xojiakmal/RavenLanguage
+          path: raven
+      - name: Kutubxonalar
+        run: sudo apt-get update -q && sudo apt-get install -qy clang libpq5 libmariadb3 libcurl4t64 libsqlite3-0
+      - name: Raven
+        run: |
+          cargo build --release --manifest-path raven/compiler/Cargo.toml
+          echo "RAVEN=$PWD/raven/compiler/target/release/raven" >> "$GITHUB_ENV"
+      - name: Beshta baza
+        if: matrix.check == 'bazalar'
+        run: SANITIZE=1 sh tests/all.sh
+      - name: Format, CLI, hujjat va blog
+        if: matrix.check == 'qolgani'
+        run: |
+          "$RAVEN" fmt --check astra cli tests template examples bench
+          sh tests/cli.sh
+          sh tests/docs.sh
+          cd examples/blog && "$RAVEN" tests/main.rv

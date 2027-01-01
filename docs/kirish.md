@@ -36,6 +36,7 @@ fn promote(c: app.Ctx) -> Result[void] {
 | `c.login(id, &rep)?`, `c.logout(&rep)?` | sessiya ochish va yopish |
 | `c.next("/")` | kirishdan keyin qaytiladigan xavfsiz manzil |
 | `c.allow("aloqa", 5, 3600)?` | bitta tarmoqdan soatiga 5 marta, oshsa 429 |
+| `c.allow_to("kod", email, 5, 3600)?` | qayerdan kelsa ham bitta email yoki telefonga soatiga 5 marta |
 | `auth.register(jadval, qiymatlar, parol)?` | foydalanuvchi va parolini birga yozish |
 | `auth.set_password`, `check_password`, `logout_all` | parol va hamma qurilmadan chiqarish |
 | `auth.ticket(db, id, "reset", 3600)?`, `auth.reset(db, kalit, parol)?` | xatdagi bir martalik havola |

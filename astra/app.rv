@@ -14,6 +14,8 @@ import astra/text
 import crypto
 import fs
 import json
+import memo
+import os
 import sql
 import web
 
@@ -119,6 +121,11 @@ fn Ctx.allow(self, what: str, times: int, seconds: int) -> Result[void] {
     return if self._limits { web.allow("{what} {_net(self.req.ip)}", times, seconds) } else { ok() }
 }
 
+// Qayerdan kelishidan qat'i nazar, bitta `who` (email, telefon) uchun chegara: `c.allow_to("kod", f.email, 5, 3600)?`.
+fn Ctx.allow_to(self, what: str, who: str, times: int, seconds: int) -> Result[void] {
+    return if self._limits { web.allow("to {what} {crypto.sha256(who.trim().lower())}", times, seconds) } else { ok() }
+}
+
 // Login va parolni tekshiradi, urinishlar soni cheklangan: bitta tarmoqdan daqiqada 30 ta, shundan bitta loginga 5 ta,
 // hamma joydan bitta loginga soatiga 100 ta. `c.attempt("users", "email", f.email, f.password)?`.
 fn Ctx.attempt(self, table: str, col: str, login: str, password: str) -> Result[int] {
@@ -126,7 +133,7 @@ fn Ctx.attempt(self, table: str, col: str, login: str, password: str) -> Result[
         let to = crypto.sha256(login.trim().lower())
         self.allow("astra-login", 30, 60)?
         self.allow("astra-login {to}", 5, 60)?
-        web.allow("astra-login-to {to}", 100, 3600)?
+        self.allow_to("astra-login", login, 100, 3600)?
     }
     return auth.attempt(self.db, table, col, login, password)
 }
@@ -230,6 +237,10 @@ struct App {
     migrations: str
     // Kirish urinishlarini cheklash. Faqat testlarda o'chiriladi.
     limits: bool
+    // Ishlab chiqish rejimi: `astra serve` o'zi yoqadi, serverdagi dasturda o'chiq.
+    dev: bool
+    // Navbatdagi bitta ishga beriladigan vaqt, soniyada. 0: chegarasiz.
+    job_limit: int
     _env: env.Env
     _prefix: str
     _user: bool
@@ -275,6 +286,8 @@ fn open(url: str) -> Result[App] {
         error_view: "",
         migrations: "migrations",
         limits: true,
+        dev: os.env("RAVEN_WATCH").or_else("") != "",
+        job_limit: 3600,
         _env: e,
         _prefix: "",
         _user: false,
@@ -713,7 +726,9 @@ fn App.boss(self) -> queue.Boss {
         once: false,
         log: self.log,
         zone: self.zone,
-        skip: []
+        skip: [],
+        lease: 60,
+        limit: self.job_limit
     )
 }
 
@@ -731,6 +746,10 @@ fn App._work(self, rest: List[str]) -> Result[void] {
                 i += 1
                 b.threads = rest.get(i).or_else("").to_int().or_else(0)
             }
+            "--limit" => {
+                i += 1
+                b.limit = rest.get(i).or_else("").to_int().or_else(-1)
+            }
             _ => return err("noma'lum argument: {rest[i]}")
         }
         i += 1
@@ -744,7 +763,8 @@ fn App._work(self, rest: List[str]) -> Result[void] {
     let zone = self.zone
     return queue.work(b, fn(now: int) -> Result[void] {
         schedule.tick(db, tasks, zone, now)?
-        return if now / 60 % 60 == 0 { _clean(db) } else { ok() }
+        // Soatiga bir marta, ishchi qaysi daqiqada yoqilganidan qat'i nazar.
+        return if memo.claim("astra-clean", "1", 3600.0) { _clean(db) } else { ok() }
     })
 }
 
@@ -822,7 +842,7 @@ fn App.call(self, name: str, rest: List[str]) -> Result[void] {
         }
         _ => {
             print("Buyruqlar: serve, migrate, rollback, status, make:migration [nom] [--yes] [--empty], routes,")
-            print("  work [--queue a,b] [--threads N] [--once], schedule, failed, retry ID|all, forget ID|all")
+            print("  work [--queue a,b] [--threads N] [--limit SONIYA] [--once], schedule, failed, retry ID|all, forget ID|all")
             for c in self._commands { print("  {c.name}  {c.about}") }
             return err("noma'lum buyruq: {name}")
         }

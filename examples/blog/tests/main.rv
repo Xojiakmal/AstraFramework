@@ -44,6 +44,8 @@ fn reset(t: test.Client) -> Result[void] {
     join(t)?
     test.status(t.form("/forgot", {"email": "yoq@sayt.uz"})?, 200)?
     test.status(t.form("/forgot", {"email": "ali@sayt.uz"})?, 200)?
+    test.equal(t.mails()?.len, 0)?
+    test.equal(t.work("default")?, 2)?
     let all = t.mails()?
     test.equal(all.len, 1)?
     let key = all[0].html.split("token=")[1].split("\"")[0]

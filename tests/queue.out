@@ -10,6 +10,12 @@ o'chdi 0 3
 hali band 1
 ish 2 1
 ishchi bu ish ustida 2 marta to'xtab qolgan 1
+band true 1
+yana 2
+qoldi 0 0
+band false 1
+qoldi 0 0
+err(Error(message: "ish muddati kamida 3 soniya, chegarasi manfiy emas bo'lsin"))
 de tez 1
 de tez 2
 de oddiy

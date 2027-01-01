@@ -17,6 +17,7 @@ GET    /login
 POST   /login
 POST   /logout
 POST   /users
+GET    /once
 GET    /boom
 GET    /api  [kirgan]
 GET    /api/posts  [kirgan]
@@ -29,7 +30,7 @@ ok
 - 0001_create_users
 ok
 Buyruqlar: serve, migrate, rollback, status, make:migration [nom] [--yes] [--empty], routes,
-  work [--queue a,b] [--threads N] [--once], schedule, failed, retry ID|all, forget ID|all
+  work [--queue a,b] [--threads N] [--limit SONIYA] [--once], schedule, failed, retry ID|all, forget ID|all
 err(Error(message: "noma'lum buyruq: yoq"))
 {"error":"Ma'lumotlar noto'g'ri to'ldirilgan","fields":{"email":"Email noto'g'ri","password":"Kamida 8 ta belgi bo'lsin","name":"To'ldirilishi shart"}}
 409 {"error":"Bunday yozuv allaqachon bor"}
@@ -51,6 +52,7 @@ err(Error(message: "noma'lum buyruq: yoq"))
 200 401
 telefon false true
 401
+"false true false true false true"
 303 401 401
 false
 + oqim

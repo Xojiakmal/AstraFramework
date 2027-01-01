@@ -98,7 +98,23 @@ fn all(t: test.Client) -> Result[void] {
 R
 good "1 ta o'tdi, 0 ta yiqildi" astra test
 
-good "0.1.0" astra update
+good "$(cat "$root/astra/VERSION")" astra update
+# Qo'lda o'zgartirilgan, eski yoki noma'lum nusxa jimgina almashtirilmaydi.
+echo "// meniki" >> vendor/astra/orm.rv
+echo "// meniki" > vendor/astra/mening.rv
+rm vendor/astra/date.rv
+bad "  orm.rv" astra update
+for w in "mening.rv (qo'shilgan)" "date.rv (o'chirilgan)"; do grep -qF "$w" "$T/out" || fail "update: $w"; done
+grep -q "// meniki" vendor/astra/orm.rv
+good "->" astra update --force
+[ -f vendor/astra/date.rv ] && [ ! -f vendor/astra/mening.rv ]
+good "->" astra update
+echo 99.10.0 > vendor/astra/VERSION
+bad "eski (99.10.0)" astra update
+good "99.10.0 ->" astra update --force
+rm vendor/astra/SUMS
+bad "0.1 versiyadan" astra update
+good "->" astra update --force
 good "+ 0002" astra status
 astra build -o "$T/dastur" > "$T/out" 2>&1 || fail "astra build"
 good "blog_posts" "$T/dastur" routes

@@ -1,5 +1,6 @@
 // `astra` buyrug'i: yangi loyiha, tayyor fayllar va loyiha buyruqlarini ishga tushirish.
 // ASTRA_HOME: o'rnatilgan `astra/` va `template/` papkalari turgan joy. RAVEN: raven dasturi.
+import crypto
 import fs
 import os
 
@@ -19,7 +20,7 @@ fn _help() -> Result[void] {
         "  astra work                      navbat va jadval ishchisi",
         "  astra schedule | routes | failed | retry | forget",
         "  astra build [-o FAYL]           serverga qo'yiladigan bitta dastur",
-        "  astra update                    loyihadagi framework'ni o'rnatilgan versiyaga yangilash",
+        "  astra update [--force]          loyihadagi framework'ni o'rnatilgan versiyaga yangilash",
         "",
         "make:model maydonlari: NOM:TUR[:null][:unique][:index]",
         "  turlar: str (255 belgigacha), text, int, float, bool, ref (NOM_id:ref yoki NOM_id:ref:JADVAL)",
@@ -117,6 +118,7 @@ fn _new(rest: List[str]) -> Result[void] {
     if fs.exists(dir) { return err("{dir} allaqachon bor") }
     let home = _home()?
     _sh("mkdir -p \"$2/vendor\" && cp -R \"$1/template/.\" \"$2/\" && cp -R \"$1/astra\" \"$2/vendor/astra\" && mv \"$2/env.example\" \"$2/.env.example\" && mv \"$2/gitignore\" \"$2/.gitignore\"", [home, dir])?
+    _seal("{dir}/vendor/astra")?
     let settings = fs.read("{dir}/.env.example")?.replace("APP_NAME=Astra\n", "APP_NAME={name}\n")
     fs.write("{dir}/.env.example", settings)?
     fs.write("{dir}/.env", settings)?
@@ -126,11 +128,65 @@ fn _new(rest: List[str]) -> Result[void] {
     return ok()
 }
 
+// `vendor/astra` dagi fayllar xeshi: `astra update` qo'lda qilingan o'zgarishni shundan biladi.
+fn _sums(dir: str) -> Result[Map[str, str]] {
+    var out: Map[str, str] = {}
+    for p in fs.walk(dir)? {
+        let name = p.slice(dir.len + 1, p.len)
+        if name != "SUMS" { out[name] = crypto.sha256(fs.read(p)?) }
+    }
+    return ok(out)
+}
+
+fn _seal(dir: str) -> Result[void] {
+    var out = ""
+    for name, sum in _sums(dir)? { out += "{sum}  {name}\n" }
+    return fs.write("{dir}/SUMS", out)
+}
+
+fn _untouched(dir: str) -> Result[void] {
+    let hint = "O'zgarishlarni saqlab oling (masalan, git bilan), keyin `astra update --force`"
+    if not fs.exists("{dir}/SUMS") { return err("{dir} 0.1 versiyadan qolgan, unda o'zgarish bor-yo'qligini bilib bo'lmaydi. {hint}") }
+    var old: Map[str, str] = {}
+    for line in fs.read("{dir}/SUMS")?.split("\n") {
+        if line.len > 66 { old[line.slice(66, line.len)] = line.slice(0, 64) }
+    }
+    let now = _sums(dir)?
+    var bad: List[str] = []
+    for name, sum in now {
+        if old.get_or(name, "") != sum { bad.push("  {name}{if old.has(name) { "" } else { " (qo'shilgan)" }}") }
+    }
+    for name, _ in old {
+        if not now.has(name) { bad.push("  {name} (o'chirilgan)") }
+    }
+    return if bad.len == 0 { ok() } else { err("{dir} qo'lda o'zgartirilgan:\n{bad.join("\n")}\n{hint}") }
+}
+
+// `a` versiyasi `b` dan eskimi: 0.9.0 < 0.10.0.
+fn _older(a: str, b: str) -> bool {
+    let x = a.trim().split(".")
+    let y = b.trim().split(".")
+    for i in 0..3 {
+        let m = x.get(i).or_else("").to_int().or_else(0)
+        let n = y.get(i).or_else("").to_int().or_else(0)
+        if m != n { return m < n }
+    }
+    return false
+}
+
 // Loyihadagi nusxa to'liq almashtiriladi: eski versiyada bo'lib, yangisida yo'q fayl qolib ketmaydi.
-fn _update() -> Result[void] {
+fn _update(rest: List[str]) -> Result[void] {
+    let force = rest == ["--force"]
+    if rest.len > 0 and not force { return err("ishlatilishi: astra update [--force]") }
     let home = _home()?
+    if not force {
+        let now = fs.read("vendor/astra/VERSION").or_else("")
+        if _older(fs.read("{home}/astra/VERSION")?, now) { return err("o'rnatilgan Astra loyihadagidan eski ({now.trim()}): avval `install.sh` bilan yangilang yoki `--force` qo'shing") }
+        _untouched("vendor/astra")?
+    }
     let was = fs.read("vendor/astra/VERSION").or_else("?").trim()
     _sh("rm -rf vendor/.astra && cp -R \"$1/astra\" vendor/.astra && rm -rf vendor/astra && mv vendor/.astra vendor/astra", [home])?
+    _seal("vendor/astra")?
     print("vendor/astra: {was} -> {fs.read("vendor/astra/VERSION")?.trim()}")
     return ok()
 }
@@ -419,7 +475,7 @@ fn main() -> Result[void] {
         "make:model" => return _model(rest)
         "make:handler" => return _handler(rest)
         "make:job" => return _job(rest)
-        "update" => return _update()
+        "update" => return _update(rest)
         "test" => return os.exec(_raven(), ["--debug", "tests/main.rv"] + rest)
         "serve" => return os.exec(_raven(), ["run", "--watch", "main.rv", "serve"] + rest)
         "build" => return os.exec(_raven(), ["build", "main.rv"] + rest)

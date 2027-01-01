@@ -31,6 +31,8 @@ fn register(t: test.Client) -> Result[void] {
     test.has(ali.page("/")?, "Salom, Ali!")?
     let out = ali.keep(ali.form("/logout", {})?)
     test.has(out.page("/")?, "Kirish")?
+    // API hujjati faqat `astra serve` da ochiq.
+    test.status(t.page("/docs")?, 404)?
     test.status(t.form("/login", {"email": "ali@sayt.uz", "password": "boshqa"})?, 422)?
     let back = t.form("/login?next=/docs", {"email": "ali@sayt.uz", "password": PASSWORD})?
     test.status(back, 303)?
@@ -50,6 +52,8 @@ fn reset(t: test.Client) -> Result[void] {
     join(t)?
     test.status(t.form("/forgot", {"email": "yoq@sayt.uz"})?, 200)?
     test.status(t.form("/forgot", {"email": "ali@sayt.uz"})?, 200)?
+    test.equal(t.mails()?.len, 0)?
+    test.equal(t.work("default")?, 2)?
     let all = t.mails()?
     test.equal(all.len, 1)?
     let key = all[0].html.split("token=")[1].split("\"")[0]

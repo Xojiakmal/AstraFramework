@@ -53,11 +53,11 @@ To'liq namuna: [examples/blog](../examples/blog). Unda sayt, JSON API, izoh haqi
 | `astra make:model`, `make:handler`, `make:job` | tayyor fayl |
 | `astra make:migration [nom] [--yes] [--empty]` | migratsiya yozish; `--yes` savollarga rozi bo'ladi, `--empty` qo'lda SQL yozish uchun |
 | `astra migrate`, `rollback`, `status` | migratsiyani bajarish, qaytarish, holati |
-| `astra work [--queue a,b] [--threads N] [--once]` | navbat va jadval ishchisi |
+| `astra work [--queue a,b] [--threads N] [--limit SONIYA] [--once]` | navbat va jadval ishchisi |
 | `astra failed`, `retry ID\|all`, `forget ID\|all` | muvaffaqiyatsiz ishlar |
 | `astra schedule`, `astra routes` | jadvaldagi ishlar va yo'llar ro'yxati |
 | `astra build [-o FAYL]` | serverga qo'yiladigan dastur |
-| `astra update` | loyihadagi framework'ni yangilash |
+| `astra update [--force]` | loyihadagi framework'ni yangilash. `vendor/astra` qo'lda o'zgartirilgan yoki o'rnatilgan versiya eskiroq bo'lsa to'xtaydi, `--force` baribir almashtiradi |
 
 ## Sozlamalar
 

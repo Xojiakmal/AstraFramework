@@ -49,6 +49,14 @@ fn more(db: sql.Db) -> Result[void] {
     print(links.create({"post_id": 7000, "tag_id": 1}), links.eq("post_id", 7000).remove())
     if db.kind() == "mysql" { print(users(db).create({"id": 0, "name": "nol"})?.id > 0) } else { print(true) }
     print(users(db).create({"id": 9000, "name": "aniq"}))
+    // `id` siz jadval ham sahifalanadi.
+    for k in 1..6 { links.create({"post_id": 7000, "tag_id": k})? }
+    let own = links.eq("post_id", 7000)
+    var pairs: List[int] = []
+    for n in 1..4 {
+        for l in own.page(n, 2)?.items { pairs.push(l.tag_id) }
+    }
+    print(pairs, own.order("post_id").page(3, 2)?.items.len, own.remove()?)
     // Teng qiymatli tartibda sahifalar kesishmaydi.
     posts(db).where("1 = 1", []).set({"views": 1})?
     var seen: Map[int, bool] = {}

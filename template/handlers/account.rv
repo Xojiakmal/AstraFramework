@@ -3,6 +3,7 @@ import astra/app
 import astra/auth
 import astra/check
 import astra/mail
+import astra/queue
 import models/user
 import sql
 import web
@@ -60,20 +61,25 @@ fn logout(c: app.Ctx, f: Empty) -> Result[web.Reply] {
     return ok(rep)
 }
 
-// Email bazada bor-yo'qligi javobdan bilinmaydi.
+// Email bazada bor-yo'qligi javobdan ham, uning vaqtidan ham bilinmaydi: qidirish va xat navbatda.
 fn forgot(c: app.Ctx, f: Forgot) -> Result[web.Reply] {
     c.allow("forgot", 5, 3600)?
     let email = f.email.trim().lower()
-    match user.table(c.db).eq("email", email).first()? {
-        some(u) => {
-            let key = auth.ticket(c.db, u.id, "reset", 3600)?
-            var m = mail.letter(u.email, "Parolni tiklash")
-            m.html = web.render("mail/reset.html", {"name": u.name, "link": "{c.env("APP_URL")?}/reset?token={key}"})?
-            c.mail(m)?
-        }
-        none => {}
-    }
+    c.allow_to("forgot", email, 5, 3600)?
+    if check.email("email", email).error == "" { queue.push(c.db, "account.reset", Forgot(email: email))? }
     return c.page("account/forgot.html", {"sent": true, "email": email})
+}
+
+fn send_reset(j: queue.Job, f: Forgot) -> Result[void] {
+    match user.table(j.db).eq("email", f.email).first()? {
+        some(u) => {
+            let key = auth.ticket(j.db, u.id, "reset", 3600)?
+            var m = mail.letter(u.email, "Parolni tiklash")
+            m.html = web.render("mail/reset.html", {"name": u.name, "link": "{j.env.get("APP_URL")?}/reset?token={key}"})?
+            return mail.send(j.db, m)
+        }
+        none => return ok()
+    }
 }
 
 fn reset(c: app.Ctx, f: Reset) -> Result[web.Reply] {
@@ -91,6 +97,7 @@ fn add(a: app.App) -> Result[app.App] {
     x.form("/logout", logout)
     x.page("/forgot", fn(c: app.Ctx) -> Result[web.Reply] { return c.page("account/forgot.html", {}) })
     x.form("/forgot", forgot)
+    x.job("account.reset", send_reset)
     x.page("/reset", fn(c: app.Ctx) -> Result[web.Reply] { return c.form("account/reset.html", {"token": c.req.arg("token")?}, {}) })
     x.form("/reset", reset)
     return ok(x)

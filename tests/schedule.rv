@@ -61,6 +61,14 @@ fn main() -> Result[void] {
     print("o'zgardi", names(db)?)
     schedule.tick(db, moved, 0, t + 93600)?
     print("yangi vaqtda", names(db)?)
+    // Olib tashlangan ish yozuvi bir kun kutib o'chadi, qaytarilsa, darrov bajarilmaydi.
+    let count = fn() -> Result[int] { return ok(db.query("select name from astra_schedule", [])?.len) }
+    schedule.tick(db, [], 0, t + 97200)?
+    let early = count()?
+    schedule.tick(db, [], 0, t + 300000)?
+    print("olib tashlandi", early, count()?)
+    schedule.tick(db, moved, 0, t + 400000)?
+    print("qaytdi", names(db)?)
     fs.remove(dir)?
     db.close()
     return ok()

@@ -11,7 +11,8 @@ fn build(start: app.App) -> Result[app.App] {
     a.error_view = "error.html"
     a.static("/static", "static")
     a.use(me)
-    a.docs("/docs")
+    // Serverda ham ochiq bo'lsin desangiz, shartni olib tashlang.
+    if a.dev { a.docs("/docs") }
     a = user.add(a)?
     a = home.add(a)?
     a = account.add(a)?
@@ -20,6 +21,7 @@ fn build(start: app.App) -> Result[app.App] {
 
 // Kirgan odam hamma shablonda `me` nomi bilan ko'rinadi.
 fn me(c: app.Ctx, next: fn(app.Ctx) -> Result[web.Reply]) -> Result[web.Reply] {
+    if c.req.path.starts_with("/static/") { return next(c) }
     var x = c
     match c.user() {
         ok(id) => x.vars["me"] = user.table(c.db).find(id)?
