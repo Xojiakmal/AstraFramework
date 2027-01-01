@@ -40,7 +40,7 @@ err(Error(message: "Topilmadi", code: 404)) ok(251) ok(0)
 ["T1", "T2", "T3"] ok(1) ok(0)
 O'zgardi some("n") ["a", "b\""] err(Error(message: "Topilmadi", code: 404)) O'zgardi
 ok(1) ok(1) 10
-err(Error(message: "posts: `set` uchun shart kerak. Hammasi uchun: where(\"1 = 1\", [])")) err(Error(message: "posts: `remove` uchun shart kerak. Hammasi uchun: where(\"1 = 1\", [])")) err(Error(message: "posts: `create` shart va tartib bilan ishlamaydi")) err(Error(message: "posts: `remove` tartib va limit bilan ishlamaydi"))
+err(Error(message: "posts: `set` uchun shart kerak. Hammasi uchun: where(\"1 = 1\", [])")) err(Error(message: "posts: `remove` uchun shart kerak. Hammasi uchun: where(\"1 = 1\", [])")) err(Error(message: "posts: `create` shart va tartib bilan ishlamaydi")) err(Error(message: "posts: `remove` tartib, limit va qulf bilan ishlamaydi"))
 ok err(Error(message: "Topilmadi", code: 404)) ok(5)
 true true err(Error(message: "posts: ustun nomi noto'g'ri: id; drop"))
 T5 Vali

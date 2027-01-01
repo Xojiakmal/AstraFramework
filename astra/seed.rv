@@ -1,0 +1,36 @@
+// Sinov uchun soxta ma'lumot: `a.seed(fn(db: sql.Db) -> Result[void] ...)`, keyin `astra seed`.
+// `astra seed 7` har safar bir xil ma'lumot beradi, faqat `time` hozirgi vaqtdan sanaydi.
+import astra/date
+import random
+
+let _FIRST = "Ali Vali Aziz Bobur Dilnoza Gulnora Jasur Kamola Laylo Madina Nodir Otabek Rustam Sardor Sevara Temur Umida Zafar Zilola Shahlo"
+let _LAST = "Karimov Rahimov Yusupov Toshmatov Aliyev Hasanov Ismoilov Qodirov Sobirov Umarov Nazarov Saidov Ergashev Jo'rayev Mirzayev"
+let _WORDS = "bahor bulut daraxt dengiz do'st gul hikoya kitob ko'prik maktab musiqa orzu osmon quyosh safar savol shahar sukunat tong vaqt yo'l yomg'ir yulduz yurak"
+
+fn _one(all: str) -> str { return random.choice(all.split(" ")).unwrap() }
+
+fn name() -> str { return "{_one(_FIRST)} {_one(_LAST)}" }
+
+// Har safar boshqa. `example.com` hech kimniki emas: xat haqiqiy odamga bormaydi.
+fn email() -> str { return "{_one(_FIRST).lower()}.{random.range(0, 1000000000000)}@example.com" }
+
+// 00 kodli operator yo'q: bu raqam ham hech kimniki emas.
+fn phone() -> str { return "+99800{str(random.range(0, 10000000)).pad_left(7, "0")}" }
+
+// Shuncha so'zli sarlavha yoki gap, nuqtasiz.
+fn words(n: int) -> str {
+    var out: List[str] = []
+    for i in 0..n { out.push(_one(_WORDS)) }
+    let s = out.join(" ")
+    return if s == "" { "" } else { s.slice(0, 1).upper() + s.slice(1, s.len) }
+}
+
+// Shuncha gapdan iborat matn.
+fn text(n: int) -> str {
+    var out: List[str] = []
+    for i in 0..n { out.push("{words(random.range(5, 13))}.") }
+    return out.join(" ")
+}
+
+// Oxirgi `days` kun ichidagi vaqt.
+fn time(days: int) -> int { return date.now() - random.range(0, days * 86400 + 1) }

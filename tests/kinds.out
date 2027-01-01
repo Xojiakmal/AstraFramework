@@ -1,0 +1,68 @@
+12.5 some(1250)
+12 some(1200)
+-0.05 some(-5)
+0.1 some(10)
+12.345 none
+1. none
+.5 none
+ none
+- none
+1e3 none
+1,5 none
+ 7.25  some(725)
+1.2.3 none
+92233720368547758070 none
+some(5) none
+12.50 1250
+-0.05 -5
+0.00 0
+0.07 7
+-123.45 -12345
+1.00 100
+120 63 -63 41 42 4500000000000000000
+true false false false false
+some("2028-01-01") some("2027-02-28") none some(365) some(-1)
+10
+ru
+ru
+uz
+uz
+en
+uz
+ru
+uz 1 dan % gacha 100%
+true true
+true 13 4 2
+true true
+err(Error(message: "men.id: `day` faqat `str` uchun")) err(Error(message: "men: `yoq` ustuni yo'q"))
+Man(id: 1, name: "Ali", born: "1990-02-28", left: none)
+Man(id: 2, name: "Vali", born: "2000-02-29", left: some("2026-12-31"))
+["Vali", "Ali"]
+2 2000-02-29
+1 true 1991-03-04
+["1970-05-06 none", "2000-02-29 none", "1985-12-01 none"]
+1970-05-06 Old(id: 2, name: "Vali", born: "2000-02-29", left: "")
+true
++ TMP/0001_create_men.json
+  men jadvali yaratiladi
+err(Error(message: "avval `migrate` buyrug'ini bajaring"))
++ 0001_create_men
+Sinov ma'lumoti yozildi
+ok err(Error(message: "`seed` dan keyin butun son yoziladi: x")) err(Error(message: "ishlatilishi: seed [SON]")) 1
+{"error":"Ma'lumotlar noto'g'ri to'ldirilgan","fields":{"name":"Kamida 3 ta belgi bo'lsin","born":"Sana noto'g'ri","price":"Son noto'g'ri","phone":"Telefon +998 bilan","place.city":"To'ldirilishi shart","lines.1.count":"1 dan 9 gacha bo'lsin"}}
+{"error":"Данные заполнены неверно","fields":{"name":"Минимальная длина: 3","born":"Неверная дата","price":"Неверное число","phone":"Telefon +998 bilan","place.city":"Обязательное поле","lines.1.count":"Допустимо от 1 до 9"}}
+{"error":"The data is not valid","fields":{"name":"Must be at least 3 characters","born":"Invalid date","price":"Invalid number","phone":"Telefon +998 bilan","place.city":"This field is required","lines.1.count":"Must be between 1 and 9"}}
+200 {"error":"Ma'lumotlar noto'g'ri to'ldirilgan","fields":{"name":"Bu qiymat band"}}
+Check(field: "id", error: "") Check(field: "id", error: "Bunday yozuv yo'q")
+Ko'rinishi noto'g'ri Ko'rinishi noto'g'ri  true
+/men/0 404 {"error":"Не найдено"} none
+/men/x 404 {"error":"Не найдено"} none
+/me 401 {"error":"Сначала войдите"} none
+/en/me 401 {"error":"Please sign in first"} none
+/yoq 404 {"error":"Не найдено"} none
+/lang 200 ru some("Accept-Language")
+{"error":"PUT is not allowed here"}
+true
++ tekshirish va til
+1 ta o'tdi, 0 ta yiqildi
+ok

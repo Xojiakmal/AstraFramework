@@ -9,7 +9,7 @@ import sql
 
 struct Column {
     name: str
-    // int float bool str text list map object
+    // int float bool str text day list map object
     type: str
     null: bool
     // `str` uchun eng ko'p belgi soni. 0: chegarasiz (MySQL'da 255).
@@ -80,6 +80,7 @@ enum Rule {
     ref(str, str, str)
     long(str)
     size(str, int)
+    day(str)
 }
 
 fn _list(cols: str) -> List[str] {
@@ -111,6 +112,9 @@ fn long(col: str) -> Rule { return Rule.long(col) }
 
 // Matnning eng katta uzunligi, bazada ham tekshiriladi (SQLite'dan tashqari).
 fn size(col: str, n: int) -> Rule { return Rule.size(col, n) }
+
+// `2027-01-31` ko'rinishidagi kun: maydon `str`, bazada haqiqiy `date` ustuni (SQLite'da matn).
+fn day(col: str) -> Rule { return Rule.day(col) }
 
 fn _plain(name: str) -> bool {
     for i in 0..name.len {
@@ -183,13 +187,19 @@ fn schema(table: str, fields: List[json.Field], rules: List[Rule]) -> Result[Sch
                 if s.columns[i].type != "str" or n < 1 or n > 10000 { return err("{table}.{col}: `size` faqat `str` uchun, 1 dan 10000 gacha") }
                 s.columns[i].size = n
             }
+            day(col) => {
+                let i = _column_at(s, col)?
+                if s.columns[i].type != "str" { return err("{table}.{col}: `day` faqat `str` uchun") }
+                s.columns[i].type = "day"
+                s.columns[i].zero = some("1970-01-01")
+            }
         }
     }
     var seen: List[Index] = []
     for i in s.indexes {
         for c in i.columns {
             let col = s.columns[_column_at(s, c)?]
-            if not ["int", "float", "bool", "str"].contains(col.type) { return err("{table}.{c}: bu turdagi ustunga indeks qo'yib bo'lmaydi") }
+            if not ["int", "float", "bool", "str", "day"].contains(col.type) { return err("{table}.{c}: bu turdagi ustunga indeks qo'yib bo'lmaydi") }
         }
         if not _has_index(seen, i) { seen.push(i) }
     }
@@ -211,7 +221,7 @@ fn schema(table: str, fields: List[json.Field], rules: List[Rule]) -> Result[Sch
     for k in s.key {
         let c = s.columns[_column_at(s, k)?]
         if c.null { return err("{table}.{k}: kalit ustuni `Option` bo'lmaydi") }
-        if not ["int", "float", "bool", "str"].contains(c.type) { return err("{table}.{k}: bu turdagi ustun kalit bo'la olmaydi") }
+        if not ["int", "float", "bool", "str", "day"].contains(c.type) { return err("{table}.{k}: bu turdagi ustun kalit bo'la olmaydi") }
     }
     return ok(s)
 }
@@ -442,6 +452,7 @@ fn _type(kind: str, c: Column) -> str {
         "int" => "bigint"
         "float" => if kind == "mysql" { "double" } else { "double precision" }
         "bool" => "boolean"
+        "day" => "date"
         "text" => if kind == "mysql" { "longtext" } else { "text" }
         _ => if c.size > 0 { "varchar({c.size})" } else if kind == "mysql" { "varchar(255)" } else { "text" }
     }
@@ -557,6 +568,7 @@ fn _lite_check(db: sql.Db, op: Op) -> Result[void] {
         "int" => "typeof(\"{c.name}\") <> 'integer'"
         "bool" => "typeof(\"{c.name}\") <> 'integer'"
         "float" => "typeof(\"{c.name}\") not in ('integer', 'real')"
+        "day" => "date(\"{c.name}\") is not \"{c.name}\""
         _ => "not json_valid(\"{c.name}\")"
     }
     let rows = db.query("select cast(\"{c.name}\" as text) as v from \"{op.table}\" where \"{c.name}\" is not null and {bad} limit 1", [])?

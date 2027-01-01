@@ -29,7 +29,7 @@ DELETE /api/admin/users/:id  [admin]
 ok
 - 0001_create_users
 ok
-Buyruqlar: serve, migrate, rollback, status, make:migration [nom] [--yes] [--empty], routes,
+Buyruqlar: serve, migrate, rollback, status, make:migration [nom] [--yes] [--empty], seed [SON], routes,
   work [--queue a,b] [--threads N] [--limit SONIYA] [--once], schedule, failed, retry ID|all, forget ID|all
 err(Error(message: "noma'lum buyruq: yoq"))
 {"error":"Ma'lumotlar noto'g'ri to'ldirilgan","fields":{"email":"Email noto'g'ri","password":"Kamida 8 ta belgi bo'lsin","name":"To'ldirilishi shart"}}

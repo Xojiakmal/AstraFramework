@@ -55,7 +55,35 @@ fn add(a: app.App) -> Result[app.App] {
 
 `check.all([...])?` hamma xatoni birdan yig'adi va 422 qaytaradi: `{"error": ..., "fields": {"title": "Kamida 3 ta belgi bo'lsin"}}`.
 
-Tayyorlari: `required`, `length`, `range`, `one_of`, `email`, `url`. O'z shartingiz: `check.that("end", p.end > p.start, "Tugashi boshlanishidan keyin bo'lsin")`.
+Tayyorlari: `required`, `length`, `range`, `one_of`, `email`, `url`, `day`, `number`, `matches` (naqsh). O'z shartingiz: `check.that("end", p.end > p.start, "Tugashi boshlanishidan keyin bo'lsin")`.
+
+```raven
+import astra/app
+import astra/check
+import models/user
+
+struct Address { city: str }
+
+struct Item { count: int }
+
+struct Order { email: str, phone: str, address: Address, items: List[Item] }
+
+fn rules(c: app.Ctx, f: Order) -> Result[void] {
+    return check.all([
+        check.email("email", f.email),
+        // O'z xabaringiz.
+        check.matches("phone", f.phone, """\+998\d{9}""").say("Telefon +998 bilan yozilsin"),
+        // Bazaga qarab: bor yoki hali yo'q.
+        check.exists("email", user.table(c.db).eq("email", f.email))?
+    ] + check.inside("address", [check.required("city", f.address.city)]) + check.each("items", f.items, fn(x: Item) -> List[check.Check] { return [check.range("count", x.count, 1, 99)] }))
+}
+```
+
+Ichki maydon xatosi `address.city`, ro'yxatniki `items.0.count` nomi bilan keladi. `check.unique` qiymat band emasligini tekshiradi, lekin ikki parallel so'rovdan faqat bazadagi `migrate.unique` saqlaydi: u 409 qaytaradi.
+
+### Xabarlar tili
+
+`a.langs = ["uz", "ru", "en"]` yozilsa, framework xabarlari brauzer so'ragan tilda chiqadi, birinchisi asosiy til. Middleware'da `lang.set("ru")` tanlovni almashtiradi (`astra/lang`), shablonda joriy til `lang` nomi bilan ko'rinadi. O'zingiz yozgan xabarlar tarjima qilinmaydi: ular uchun `lang.current()` ga qarang.
 
 ## Sahifa va forma
 

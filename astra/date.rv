@@ -14,6 +14,20 @@ struct Date {
 
 fn now() -> int { return int(os.time()) }
 
+// ---- Kunlar ----
+// Tug'ilgan kun kabi soatsiz sana `2027-01-31` matni bo'lib saqlanadi (`migrate.day`): mintaqa uni siljitmaydi.
+
+// Bugun shu mintaqada.
+fn today(zone: int) -> str { return format(now(), zone, "%Y-%m-%d") }
+
+fn is_day(text: str) -> bool { return text.len == 10 and parse(text, 0).is_some() }
+
+// Shuncha kun keyin, manfiy bo'lsa oldin: `date.shift("2027-01-31", 1)` -> `some("2027-02-01")`.
+fn shift(day: str, days: int) -> Option[str] { return if is_day(day) { some(format(parse(day, 0)? + days * 86400, 0, "%Y-%m-%d")) } else { none } }
+
+// Ikki kun orasida necha kun bor.
+fn days(from: str, to: str) -> Option[int] { return if is_day(from) and is_day(to) { some((parse(to, 0)? - parse(from, 0)?) / 86400) } else { none } }
+
 fn _floor(a: int, b: int) -> int { return if a >= 0 { a / b } else { (a - b + 1) / b } }
 
 // Unix soniyasidan sana. `zone`: UTC'dan farq, soatda (Toshkent 5).

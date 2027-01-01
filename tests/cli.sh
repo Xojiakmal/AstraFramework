@@ -51,7 +51,7 @@ bad "maydon" astra make:model Post title:string
 bad "takrorlangan" astra make:model Post a:int a:str
 bad "o'zi qo'shiladi" astra make:model Post id:int
 good "models/category.rv" astra make:model Category name:str:unique
-good "handlers/blog_posts.rv" astra make:model BlogPost title:str:index body:text price:float:null user_id:ref category_id:ref:null editor_id:ref:users:null open:bool --api
+good "handlers/blog_posts.rv" astra make:model BlogPost title:str:index body:text price:float:null born:day due:day:null:index user_id:ref category_id:ref:null editor_id:ref:users:null open:bool --api
 good "handlers/tags.rv" astra make:model Tag name:str:unique --api
 good "templates/about.html" astra make:handler about
 good "jobs/send_report.rv" astra make:job send-report
@@ -62,6 +62,7 @@ good "categories jadvali" astra make:migration
 good "+ 0002" astra migrate
 good "/api/blog_posts/:id" astra routes
 good "O'zgarish yo'q" astra make:migration
+bad "sinov ma'lumoti yozilmagan" astra seed
 
 cat > tests/main.rv <<'R'
 import astra/auth
@@ -77,19 +78,20 @@ fn all(t: test.Client) -> Result[void] {
     let vali = user.table(t.db).create({"name": "Vali", "email": "v@a.uz"})?
     let a = t.as_user(ali.id)?
     let v = t.as_user(vali.id)?
-    let post = {"title": "Bir", "body": "Matn", "open": "x"}
+    let post = {"title": "Bir", "body": "Matn", "born": "2027-01-31", "open": "x"}
     test.status(t.post("/api/blog_posts", post)?, 401)?
     test.status(a.post("/api/blog_posts", post)?, 400)?
-    let res = a.request("POST", "/api/blog_posts", {"Content-Type": "application/json"}, "\{\"title\":\"Bir\",\"body\":\"Matn\",\"open\":true\}")?
+    let res = a.request("POST", "/api/blog_posts", {"Content-Type": "application/json"}, "\{\"title\":\"Bir\",\"body\":\"Matn\",\"born\":\"2027-01-31\",\"open\":true\}")?
     test.status(res, 201)?
     test.has(res, "\"user_id\":{ali.id}")?
     let id = res.body.split("\"id\":")[1].split(",")[0]
-    let body = "\{\"title\":\"Ikki\",\"body\":\"Matn\",\"open\":true\}"
+    let body = "\{\"title\":\"Ikki\",\"body\":\"Matn\",\"born\":\"2027-01-31\",\"due\":\"2027-02-01\",\"open\":true\}"
     let json = {"Content-Type": "application/json"}
     test.status(v.request("PUT", "/api/blog_posts/{id}", json, body)?, 404)?
     test.status(v.delete("/api/blog_posts/{id}")?, 404)?
     test.has(a.request("PUT", "/api/blog_posts/{id}", json, body)?, "Ikki")?
     test.status(a.request("PUT", "/api/blog_posts/{id}", json, body.replace("Ikki", ""))?, 422)?
+    test.status(a.request("PUT", "/api/blog_posts/{id}", json, body.replace("02-01", "02-30"))?, 422)?
     test.has(t.get("/api/blog_posts")?, "Ikki")?
     test.has(t.get("/api/blog_posts/{id}")?, "Ikki")?
     test.status(a.delete("/api/blog_posts/{id}")?, 204)?

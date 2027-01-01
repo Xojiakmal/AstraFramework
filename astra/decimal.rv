@@ -1,0 +1,35 @@
+// Pul va boshqa aniq o'nlik sonlar: eng kichik birligi bilan butun son. 12.50 so'm bazada va struct'da `1250`.
+// `float` da 0.1 + 0.2 aniq 0.3 emas, yig'indi esa asta-sekin xato to'playdi.
+
+// Matndan: `decimal.parse("12.5", 2)` -> `some(1250)`. Ortiqcha raqam yaxlitlanmaydi, `none` bo'ladi.
+fn parse(text: str, digits: int) -> Option[int] {
+    let s = text.trim()
+    let n = s.strip_prefix("-").or_else(s)
+    let parts = n.split(".")
+    if parts.len > 2 or parts[0] == "" { return none }
+    let tail = parts.get(1).or_else("")
+    if parts.len == 2 and tail == "" or tail.len > digits { return none }
+    let all = parts[0] + tail + "0".repeat(digits - tail.len)
+    for i in 0..all.len {
+        if all.byte(i) < 48 or all.byte(i) > 57 { return none }
+    }
+    return (if n == s { all } else { "-{all}" }).to_int()
+}
+
+// Ko'rsatish uchun: `decimal.format(1250, 2)` -> `12.50`.
+fn format(n: int, digits: int) -> str {
+    let s = str(n)
+    let all = s.strip_prefix("-").or_else(s)
+    let minus = if all == s { "" } else { "-" }
+    if digits <= 0 { return s }
+    let full = "0".repeat(max(0, digits + 1 - all.len)) + all
+    return "{minus}{full.slice(0, full.len - digits)}.{full.slice(full.len - digits, full.len)}"
+}
+
+// `n` ning `part / whole` qismi, yarmi kattasiga yaxlitlanadi: 12% soliq `decimal.share(price, 12, 100)`.
+fn share(n: int, part: int, whole: int) -> int {
+    let rest = n % whole * part
+    let more = abs(rest % whole)
+    let up = if more >= abs(whole) - more { if (rest < 0) == (whole < 0) { 1 } else { -1 } } else { 0 }
+    return n / whole * part + rest / whole + up
+}

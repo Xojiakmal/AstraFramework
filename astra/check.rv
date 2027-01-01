@@ -1,5 +1,11 @@
 // Ma'lumotni tekshirish: hamma xato birdan, maydon nomi bilan.
 // `check.all([check.length("title", p.title, 3, 200), check.email("email", p.email)])?`
+import astra/date
+import astra/decimal
+import astra/lang
+import astra/orm
+import json
+import regex
 import web
 
 // Bitta tekshiruv natijasi. `error` bo'sh bo'lsa, hammasi joyida.
@@ -8,14 +14,19 @@ struct Check { field: str, error: str }
 // O'zingizning shartingiz: `check.that("end", p.end > p.start, "Tugashi boshlanishidan keyin bo'lsin")`.
 fn that(field: str, good: bool, error: str) -> Check { return Check(field: field, error: if good { "" } else { error }) }
 
+fn _says(field: str, good: bool, text: str, values: List[str]) -> Check { return Check(field: field, error: if good { "" } else { lang.say(text, values) }) }
+
+// Tayyor tekshiruvga o'z xabaringiz: `check.required("name", f.name).say("Ismingizni yozing")`.
+fn Check.say(self, error: str) -> Check { return that(self.field, self.error == "", error) }
+
 // Bo'sh joydan boshqa narsa yozilgan.
-fn required(field: str, text: str) -> Check { return that(field, text.trim() != "", "To'ldirilishi shart") }
+fn required(field: str, text: str) -> Check { return _says(field, text.trim() != "", "To'ldirilishi shart", []) }
 
 // Belgilar soni `least` dan `most` gacha.
 fn length(field: str, text: str, least: int, most: int) -> Check {
     let n = _count(text)
-    if n < least { return that(field, false, if n == 0 { "To'ldirilishi shart" } else { "Kamida {least} ta belgi bo'lsin" }) }
-    return that(field, n <= most, "Ko'pi bilan {most} ta belgi bo'lsin")
+    if n < least { return if n == 0 { _says(field, false, "To'ldirilishi shart", []) } else { _says(field, false, "Kamida % ta belgi bo'lsin", [str(least)]) } }
+    return _says(field, n <= most, "Ko'pi bilan % ta belgi bo'lsin", [str(most)])
 }
 
 // UTF-8 belgilar: davom baytlari sanalmaydi.
@@ -28,9 +39,9 @@ fn _count(text: str) -> int {
     return n
 }
 
-fn range(field: str, n: int, least: int, most: int) -> Check { return that(field, n >= least and n <= most, "{least} dan {most} gacha bo'lsin") }
+fn range(field: str, n: int, least: int, most: int) -> Check { return _says(field, n >= least and n <= most, "% dan % gacha bo'lsin", [str(least), str(most)]) }
 
-fn one_of(field: str, text: str, allowed: List[str]) -> Check { return that(field, allowed.contains(text), "Mumkin bo'lgan qiymatlar: {allowed.join(", ")}") }
+fn one_of(field: str, text: str, allowed: List[str]) -> Check { return _says(field, allowed.contains(text), "Mumkin bo'lgan qiymatlar: %", [allowed.join(", ")]) }
 
 // Ko'rinishi email'ga o'xshaydi. Haqiqiyligini faqat xat yuborib bilish mumkin.
 fn email(field: str, text: str) -> Check {
@@ -46,7 +57,7 @@ fn email(field: str, text: str) -> Check {
         good = parts[0] != "" and parts[0].len <= 64 and host.contains(".") and not host.contains("..")
         if host.starts_with(".") or host.ends_with(".") or host.starts_with("-") { good = false }
     }
-    return that(field, good, "Email noto'g'ri")
+    return _says(field, good, "Email noto'g'ri", [])
 }
 
 // `http://` yoki `https://` manzil.
@@ -58,7 +69,44 @@ fn url(field: str, text: str) -> Check {
     }
     let rest = if low.starts_with("https://") { low.slice(8, low.len) } else if low.starts_with("http://") { low.slice(7, low.len) } else { "" }
     let host = rest.split("/")[0].split("?")[0].split("#")[0]
-    return that(field, good and host != "", "Manzil noto'g'ri")
+    return _says(field, good and host != "", "Manzil noto'g'ri", [])
+}
+
+// `2027-01-31` ko'rinishidagi haqiqiy kun.
+fn day(field: str, text: str) -> Check { return _says(field, date.is_day(text), "Sana noto'g'ri", []) }
+
+// Nuqtadan keyin ko'pi bilan `digits` raqamli son: `decimal.parse` shu matnni qabul qiladi.
+fn number(field: str, text: str, digits: int) -> Check { return _says(field, decimal.parse(text, digits).is_some(), "Son noto'g'ri", []) }
+
+// Butun matn naqshga mos: `check.matches("phone", f.phone, """\+998\d{9}""")`. Ko'pincha `.say("...")` bilan.
+fn matches(field: str, text: str, pattern: str) -> Check {
+    match regex.compile("^(?:{pattern})$") {
+        ok(r) => return _says(field, r.test(text), "Ko'rinishi noto'g'ri", [])
+        // Xato naqsh hech kimni o'tkazmaydi.
+        err(e) => return that(field, false, e.message)
+    }
+}
+
+// Bazada hali yo'q: `check.unique("email", user.table(db).eq("email", f.email))?`. Tahrirlashda o'zini chiqarib
+// tashlang: `.where("id <> ?", [id])`. Ikki parallel so'rovdan faqat bazadagi `migrate.unique` saqlaydi.
+fn unique[T: Json](field: str, rows: orm.Table[T]) -> Result[Check] { return ok(_says(field, not rows.taken()?, "Bu qiymat band", [])) }
+
+// Bazada bor: `check.exists("shop_id", shop.table(db).eq("id", f.shop_id))?`.
+fn exists[T: Json](field: str, rows: orm.Table[T]) -> Result[Check] { return ok(_says(field, rows.exists()?, "Bunday yozuv yo'q", [])) }
+
+// Ichki struct tekshiruvlari: `check.inside("address", [check.required("city", f.address.city)])`, xato `address.city` da.
+fn inside(field: str, checks: List[Check]) -> List[Check] {
+    var out: List[Check] = []
+    for c in checks { out.push(Check(field: "{field}.{c.field}", error: c.error)) }
+    return out
+}
+
+// Ro'yxatning har elementi, xato `items.0.count` da:
+// `check.each("items", f.items, fn(x: Item) -> List[check.Check] { return [check.range("count", x.count, 1, 99)] })`.
+fn each[T](field: str, xs: List[T], f: fn(T) -> List[Check]) -> List[Check] {
+    var out: List[Check] = []
+    for i, x in xs { out.extend(inside("{field}.{i}", f(x))) }
+    return out
 }
 
 // Xatolar maydon bo'yicha, bo'sh bo'lsa hammasi joyida: formani xatolari bilan qayta ko'rsatish uchun.

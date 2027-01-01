@@ -2,6 +2,8 @@ import astra/app
 import astra/check
 import astra/migrate
 import astra/orm
+import astra/seed
+import models/user
 import sql
 import web
 
@@ -22,8 +24,18 @@ fn mine(c: app.Ctx) -> Result[Post] { return web.found(table(c.db).eq("id", c.re
 // Sayt va API uchun bir xil.
 fn rules(title: str, body: str) -> List[check.Check] { return [check.length("title", title.trim(), 3, 200), check.required("body", body)] }
 
+// `astra seed`: uch yozuvchi, har birida o'ntadan maqola. Ularda parol yo'q, kirib bo'lmaydi.
+fn fake(db: sql.Db) -> Result[void] {
+    for i in 0..3 {
+        let u = user.table(db).create({"name": seed.name(), "email": seed.email()})?
+        for k in 0..10 { table(db).create({"title": seed.words(4), "body": seed.text(6), "user_id": u.id})? }
+    }
+    return ok()
+}
+
 fn add(a: app.App) -> Result[app.App] {
     var x = a
     x.model(table(a.db), [migrate.long("body"), migrate.cascade("user_id", "users")])
+    x.seed(fake)
     return ok(x)
 }

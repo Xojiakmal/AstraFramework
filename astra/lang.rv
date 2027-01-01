@@ -1,0 +1,140 @@
+// Framework xabarlarining tili: uz, en, ru. Ilovada `a.langs = ["uz", "ru", "en"]`, birinchisi asosiysi.
+// Til brauzer so'raganiga (`Accept-Language`) qarab tanlanadi, middleware'da `lang.set("ru")` bilan almashtiriladi.
+// Xabarning o'zbekchasi kalit bo'lib xizmat qiladi, `%` o'rniga qiymat qo'yiladi.
+import web
+
+let _KEY = "astra-lang"
+
+// Joriy so'rov tili.
+fn current() -> str { return web.kept(_KEY).or_else("uz") }
+
+fn chosen() -> bool { return web.kept(_KEY).is_some() }
+
+// Shu so'rov tugaguncha.
+fn set(code: str) { web.keep(_KEY, code) }
+
+// `Accept-Language` dagi eng ma'qul til, hech biri bo'lmasa `have` ning birinchisi.
+fn pick(header: str, have: List[str]) -> str {
+    var best = have[0]
+    var most = 0.0
+    for part in header.lower().split(",") {
+        let bits = part.split(";")
+        let code = bits[0].trim().split("-")[0]
+        let q = bits.get(1).or_else("q=1").trim().strip_prefix("q=").or_else("0").to_float().or_else(0.0)
+        if q > most and have.contains(code) {
+            best = code
+            most = q
+        }
+    }
+    return best
+}
+
+fn fill(text: str, values: List[str]) -> str {
+    let parts = text.split("%")
+    var out = parts[0]
+    for i in 1..parts.len { out += "{values.get(i - 1).or_else("%")}{parts[i]}" }
+    return out
+}
+
+// Framework xabari joriy tilda, qiymatlari bilan. Notanish matn o'zgarmaydi.
+fn say(text: str, values: List[str]) -> str {
+    let code = current()
+    if code == "uz" { return fill(text, values) }
+    return fill(if code == "ru" { _ru(text) } else { _en(text) }, values)
+}
+
+// Ichida qiymati bor tayyor xabar: qolipi topilsa, tarjima qilinadi.
+fn known(text: str) -> str {
+    if current() == "uz" { return text }
+    for form in ["Bu manzilda % ishlamaydi", "`%` berilmagan", "`%` butun son bo'lishi kerak", "`%` fayli tanlanmagan", "Faqat shu turdagi fayllar mumkin: %", "Tokenda `%` ruxsati yo'q", "Bu token faqat shu ishlar uchun: %"] {
+        let ends = form.split("%")
+        if text.len > ends[0].len + ends[1].len and text.starts_with(ends[0]) and text.ends_with(ends[1]) { return say(form, [text.slice(ends[0].len, text.len - ends[1].len)]) }
+    }
+    return if current() == "ru" { _ru(text) } else { _en(text) }
+}
+
+fn _en(text: str) -> str {
+    return match text {
+        "Ma'lumotlar noto'g'ri to'ldirilgan" => "The data is not valid"
+        "To'ldirilishi shart" => "This field is required"
+        "Kamida % ta belgi bo'lsin" => "Must be at least % characters"
+        "Ko'pi bilan % ta belgi bo'lsin" => "Must be at most % characters"
+        "% dan % gacha bo'lsin" => "Must be between % and %"
+        "Mumkin bo'lgan qiymatlar: %" => "Allowed values: %"
+        "Email noto'g'ri" => "Invalid email address"
+        "Manzil noto'g'ri" => "Invalid URL"
+        "Sana noto'g'ri" => "Invalid date"
+        "Son noto'g'ri" => "Invalid number"
+        "Ko'rinishi noto'g'ri" => "Invalid format"
+        "Bu qiymat band" => "This value is already taken"
+        "Bunday yozuv yo'q" => "No such record"
+        "Topilmadi" => "Not found"
+        "Sahifa topilmadi" => "Page not found"
+        "Sahifa belgisi noto'g'ri" => "Invalid page cursor"
+        "Avval kiring" => "Please sign in first"
+        "Login yoki parol noto'g'ri" => "Wrong login or password"
+        "Token noto'g'ri yoki muddati o'tgan" => "The token is invalid or has expired"
+        "Tokenda `%` ruxsati yo'q" => "The token has no `%` scope"
+        "Bu token faqat shu ishlar uchun: %" => "This token is only valid for: %"
+        "Havola eskirgan yoki ishlatilgan" => "The link has expired or was already used"
+        "Havola noto'g'ri yoki eskirgan" => "The link is invalid or has expired"
+        "Bu amalga ruxsat yo'q" => "You are not allowed to do this"
+        "Ikki bosqichli kirish allaqachon yoqilgan" => "Two-factor sign-in is already on"
+        "Bunday yozuv allaqachon bor" => "Such a record already exists"
+        "Bog'langan yozuv yo'q yoki hali ishlatilmoqda" => "The related record is missing or still in use"
+        "Baza band, qayta urinib ko'ring" => "The database is busy, please try again"
+        "Serverda xato yuz berdi" => "Something went wrong on the server"
+        "Juda ko'p urinish. Birozdan keyin qayta urining" => "Too many attempts. Please try again later"
+        "So'rov boshqa saytdan yuborilgan" => "The request came from another site"
+        "Ulanishlar juda ko'p" => "Too many connections"
+        "Bu manzilda % ishlamaydi" => "% is not allowed here"
+        "`%` berilmagan" => "`%` is missing"
+        "`%` butun son bo'lishi kerak" => "`%` must be an integer"
+        "`%` fayli tanlanmagan" => "No file chosen for `%`"
+        "Faqat shu turdagi fayllar mumkin: %" => "Only these file types are allowed: %"
+        _ => text
+    }
+}
+
+fn _ru(text: str) -> str {
+    return match text {
+        "Ma'lumotlar noto'g'ri to'ldirilgan" => "Данные заполнены неверно"
+        "To'ldirilishi shart" => "Обязательное поле"
+        "Kamida % ta belgi bo'lsin" => "Минимальная длина: %"
+        "Ko'pi bilan % ta belgi bo'lsin" => "Максимальная длина: %"
+        "% dan % gacha bo'lsin" => "Допустимо от % до %"
+        "Mumkin bo'lgan qiymatlar: %" => "Допустимые значения: %"
+        "Email noto'g'ri" => "Неверный email"
+        "Manzil noto'g'ri" => "Неверный адрес"
+        "Sana noto'g'ri" => "Неверная дата"
+        "Son noto'g'ri" => "Неверное число"
+        "Ko'rinishi noto'g'ri" => "Неверный формат"
+        "Bu qiymat band" => "Это значение уже занято"
+        "Bunday yozuv yo'q" => "Такой записи нет"
+        "Topilmadi" => "Не найдено"
+        "Sahifa topilmadi" => "Страница не найдена"
+        "Sahifa belgisi noto'g'ri" => "Неверная метка страницы"
+        "Avval kiring" => "Сначала войдите"
+        "Login yoki parol noto'g'ri" => "Неверный логин или пароль"
+        "Token noto'g'ri yoki muddati o'tgan" => "Токен неверный или истёк"
+        "Tokenda `%` ruxsati yo'q" => "У токена нет права `%`"
+        "Bu token faqat shu ishlar uchun: %" => "Этот токен действует только для: %"
+        "Havola eskirgan yoki ishlatilgan" => "Ссылка устарела или уже использована"
+        "Havola noto'g'ri yoki eskirgan" => "Ссылка неверна или устарела"
+        "Bu amalga ruxsat yo'q" => "Нет прав на это действие"
+        "Ikki bosqichli kirish allaqachon yoqilgan" => "Двухэтапный вход уже включён"
+        "Bunday yozuv allaqachon bor" => "Такая запись уже есть"
+        "Bog'langan yozuv yo'q yoki hali ishlatilmoqda" => "Связанной записи нет или она ещё используется"
+        "Baza band, qayta urinib ko'ring" => "База занята, попробуйте ещё раз"
+        "Serverda xato yuz berdi" => "На сервере произошла ошибка"
+        "Juda ko'p urinish. Birozdan keyin qayta urining" => "Слишком много попыток. Повторите позже"
+        "So'rov boshqa saytdan yuborilgan" => "Запрос отправлен с другого сайта"
+        "Ulanishlar juda ko'p" => "Слишком много подключений"
+        "Bu manzilda % ishlamaydi" => "% здесь не поддерживается"
+        "`%` berilmagan" => "Не указано: `%`"
+        "`%` butun son bo'lishi kerak" => "`%` должно быть целым числом"
+        "`%` fayli tanlanmagan" => "Не выбран файл `%`"
+        "Faqat shu turdagi fayllar mumkin: %" => "Допустимы только файлы: %"
+        _ => text
+    }
+}

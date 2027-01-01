@@ -1,0 +1,195 @@
+// ORM'ning kuchli amallari: ommaviy yangilash, `upsert`, hisoblash, belgi bo'yicha sahifa, yumshoq o'chirish, oraliq jadval.
+import astra/orm
+import json
+import os
+import sql
+
+struct Item {
+    id: int
+    sku: str
+    title: str
+    price: int
+    rate: float
+    hot: bool
+    tags: List[str]
+    note: Option[str]
+    shop_id: int
+    created_at: int
+    updated_at: int
+    deleted_at: Option[int]
+}
+
+struct Sale { shop_id: int, n: int, price: int, mid: float, last: str }
+
+fn plain_items(db: sql.Db) -> orm.Table[Item] { return orm.table(db, "items") }
+
+fn items(db: sql.Db) -> orm.Table[Item] { return plain_items(db).soft() }
+
+fn row(i: int) -> json.Json {
+    return {
+        "sku": "s{i}",
+        "title": "T{i % 7}",
+        "price": i * 10,
+        "rate": float(i) / 4.0,
+        "hot": i % 2 == 0,
+        "tags": ["a{i}"],
+        "note": if i % 3 == 0 { json.Json.null } else { "n{i}" },
+        "shop_id": i % 3
+    }
+}
+
+fn many(db: sql.Db) -> Result[void] {
+    let t = items(db)
+    var rows: List[json.Json] = []
+    for i in 1..301 { rows.push(row(i)) }
+    print(t.create_all(rows))
+    db.exec("update items set updated_at = 1, created_at = 1", [])?
+    // Har qatorga o'z qiymati, hamma turda.
+    print(t.update_all([
+        {"id": 3, "title": "uch'\"", "price": 33, "rate": 0.5, "hot": true, "tags": ["x", "\"y\""], "note": "bor"},
+        {"id": 1, "title": "bir", "price": -1, "rate": 2, "hot": false, "tags": [], "note": json.Json.null},
+        {"id": 9999, "title": "yo'q", "price": 0, "rate": 0.0, "hot": false, "tags": [], "note": ""}
+    ]))
+    for i in [1, 2, 3] {
+        let x = t.find(i)?
+        print(x.title, x.price, x.rate, x.hot, x.tags, x.note, x.updated_at > 1, x.created_at)
+    }
+    var big: List[json.Json] = []
+    for i in 1..301 { big.push({"id": 301 - i, "price": 301 - i}) }
+    let all: int = t.update_all(big)?
+    let total: int = t.sum("price")?
+    print(all, total, t.update_all([]))
+    print(t.update_all([{"id": 1, "price": 1}, {"id": 1, "price": 2}]), t.update_all([{"price": 1}]), t.update_all([{"id": 1}]), t.update_all([{"id": "1", "price": 2}]), t.eq("id", 1).update_all([{"id": 1, "price": 2}]))
+    // O'tmagan bo'lak oldingilarini ham bekor qiladi.
+    big[299] = {"id": 300, "price": json.Json.null}
+    for i in 0..299 { big[i] = {"id": i + 1, "price": 0} }
+    let after: int = t.sum("price")?
+    print(t.update_all(big).is_err(), after)
+    return ok()
+}
+
+fn upserts(db: sql.Db) -> Result[void] {
+    let t = items(db)
+    var a = row(1).as_map().unwrap()
+    a["title"] = "yangilandi"
+    a["price"] = 777
+    var b = row(500).as_map().unwrap()
+    var c = b
+    c["title"] = "oxirgisi"
+    print(t.upsert([a, b, c], "sku", "title"), t.count())
+    print(t.eq("sku", "s1").first()?.unwrap().title, t.eq("sku", "s1").first()?.unwrap().price, t.eq("sku", "s500").first()?.unwrap().title)
+    a["title"] = "tegilmaydi"
+    print(t.upsert([a], "sku", ""), t.eq("sku", "s1").first()?.unwrap().title)
+    print(t.upsert([a], "yoq", "title"), t.upsert([a], "sku", "yoq"), t.upsert([], "sku", ""))
+    a["sku"] = json.Json.null
+    print(t.upsert([a], "sku", "title"))
+    print(t.eq("sku", "s500").erase())
+    return ok()
+}
+
+fn sums(db: sql.Db) -> Result[void] {
+    let t = items(db)
+    let rate: float = t.sum("rate")?
+    let none_sum: int = t.eq("id", -1).sum("price")?
+    let low: Option[int] = t.min("price")?
+    let high: Option[str] = t.max("sku")?
+    let empty: Option[int] = t.eq("id", -1).max("price")?
+    print(rate, none_sum, low, high, empty, t.avg("price"), t.eq("id", -1).avg("price"))
+    let bad: Result[int] = t.sum("title")
+    let bad2: Result[int] = t.sum("rate")
+    let bad3: Result[int] = t.order("id").sum("price")
+    print(bad, bad2.is_err(), bad3)
+    let sales: List[Sale] = t.where("price > ?", [100]).order("-price,shop_id").limit(2).group("shop_id", {"n": "count", "price": "sum price", "mid": "avg rate", "last": "max sku"})?
+    for s in sales { print(s) }
+    let e1: Result[List[Sale]] = t.group("tags", {})
+    let e2: Result[List[Sale]] = t.group("shop_id", {"n": "sum title"})
+    let e3: Result[List[Sale]] = t.group("shop_id", {"n": "drop table"})
+    print(e1, e2, e3)
+    return ok()
+}
+
+fn walk(t: orm.Table[Item], by: str) -> Result[void] {
+    var cursor = ""
+    var ids: List[int] = []
+    var parts = 0
+    while true {
+        let p = t.order(by).after(cursor, 37)?
+        for x in p.items { ids.push(x.id) }
+        parts += 1
+        match p.next {
+            some(c) => cursor = c
+            none => break
+        }
+    }
+    let same = t.order(by + (if by.contains("id") and not by.contains("shop_id") { "" } else if by.contains("-rate") { ",-id" } else { ",id" })).all()?
+    print(by, parts, ids.len, ids == same.map(fn(x: Item) -> int { return x.id }))
+    return ok()
+}
+
+fn cursors(db: sql.Db) -> Result[void] {
+    let t = items(db)
+    for by in ["id", "-id", "title", "-title,price", "hot,-rate", "-hot,title,-id", "rate"] { walk(t, by)? }
+    let first = t.order("title").after("", 2)?
+    let mark = first.next.unwrap()
+    print(t.order("-title").after(mark, 2), t.order("title").after("salom", 2), t.order("title").after("W10", 2), t.order("title").after("{mark}%", 2))
+    print(t.order("note").after("", 2), t.order("tags").after("", 2), t.limit(1).after("", 2), t.after("", 0))
+    print(t.eq("id", -1).after("", 5))
+    return ok()
+}
+
+fn trash(db: sql.Db) -> Result[void] {
+    let t = items(db)
+    db.exec("update items set updated_at = 1", [])?
+    print(t.delete(5), t.delete(5), t.find(5).is_err(), t.update(5, {"price": 1}).is_err(), t.update_all([{"id": 5, "price": 1}]), t.eq("id", 5).set({"price": 1}))
+    print(t.any("id", [6, 7]).remove(), t.count(), t.trashed().count(), t.with_trashed().count(), t.trashed().find(6)?.deleted_at.is_some(), t.trashed().find(6)?.updated_at > 1)
+    print(t.eq("id", 6).restore(), t.find(6)?.deleted_at, t.eq("id", 1).restore(), t.restore())
+    print(t.trashed().eq("id", 5).remove(), t.trashed().eq("id", 5).erase(), t.with_trashed().count(), t.eq("id", 7).erase(), t.erase())
+    print(plain_items(db).trashed().all(), plain_items(db).eq("id", 7).remove(), t.where("id = ? or id = ?", [8, 9]).remove(), t.where("id = ? or id = ?", [8, 9]).count())
+    var gone = row(900).as_map().unwrap()
+    gone["deleted_at"] = 5
+    print(t.create(gone)?.deleted_at, t.trashed().where("1 = 1", []).erase())
+    return ok()
+}
+
+fn locks(db: sql.Db) -> Result[void] {
+    print(items(db).eq("id", 1).lock().first(), items(db).lock().count(), items(db).eq("id", 1).lock().set({"price": 1}))
+    print(db.tx(fn(d: sql.Db, id: int) -> Result[int] {
+        let x = items(d).lock().find(id)?
+        return ok(items(d).update(id, {"price": x.price + 5})?.price - x.price)
+    }, 1))
+    return ok()
+}
+
+fn pivots(db: sql.Db) -> Result[void] {
+    let p = orm.pivot(db, "item_tags", "item_id", "tag_id")
+    print(p.attach(1, [3, 1, 2, 3]), p.attach(1, [3, 4]), p.ids(1), p.attach(2, [1]), p.attach(1, []))
+    print(p.sync(1, [4, 5, 5, 1]), p.ids(1), p.ids(2), p.detach(1, [1, 9]), p.ids(1), p.sync(1, []), p.ids(1))
+    var lots: List[int] = []
+    for i in 0..1100 { lots.push(i) }
+    print(p.attach(3, lots), p.sync(3, [7])?.removed.len, p.ids(3), orm.pivot(db, "a b", "c", "d").ids(1))
+    return ok()
+}
+
+fn run(url: str) -> Result[void] {
+    let db = sql.open(url)?
+    let id = match db.kind() {
+        "postgres" => "bigserial primary key"
+        "mysql" => "bigint auto_increment primary key"
+        _ => "integer primary key"
+    }
+    let js = if db.kind() == "postgres" { "jsonb" } else { "json" }
+    for t in ["item_tags", "items"] { db.exec("drop table if exists {t}", [])? }
+    db.exec("create table items(id {id}, sku varchar(50) not null unique, title varchar(99) not null, price bigint not null, rate double precision not null, hot boolean not null, tags {js} not null, note text, shop_id bigint not null, created_at bigint not null, updated_at bigint not null, deleted_at bigint)", [])?
+    db.exec("create table item_tags(item_id bigint not null, tag_id bigint not null, primary key(item_id, tag_id))", [])?
+    many(db)?
+    upserts(db)?
+    sums(db)?
+    cursors(db)?
+    trash(db)?
+    locks(db)?
+    pivots(db)?
+    for t in ["item_tags", "items"] { db.exec("drop table {t}", [])? }
+    return ok()
+}
+
+fn main() -> Result[void] { return run(os.env("SQL_URL").or_else("sqlite::memory:")) }

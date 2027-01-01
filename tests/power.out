@@ -1,0 +1,40 @@
+ok(300)
+ok(2)
+bir -1 2.0 false [] none true 1
+T2 20 0.5 true ["a2"] some("n2") false 1
+uch'" 33 0.5 true ["x", "\"y\""] some("bor") true 1
+300 45150 ok(0)
+err(Error(message: "items: `id` takrorlangan: 1")) err(Error(message: "items: `update_all` uchun har qatorda `id` kerak")) err(Error(message: "items: yoziladigan ustun yo'q")) err(Error(message: "items: `id` butun son bo'lsin")) err(Error(message: "items: `update_all` shart va tartib bilan ishlamaydi"))
+true 45150
+ok(2) ok(301)
+yangilandi 1 oxirgisi
+ok(1) yangilandi
+err(Error(message: "items: qatorlarda `yoq` ustuni yo'q")) err(Error(message: "items: qatorlarda `yoq` ustuni yo'q")) ok(0)
+err(Error(message: "items: `sku` bo'sh bo'lmasin"))
+ok(1)
+11289.0 0 some(1) some("s99") none ok(some(150.5)) ok(none)
+err(Error(message: "items: `sum` uchun `title` maydoni int, float turida bo'lishi kerak")) true err(Error(message: "items: `sum` tartib va limit bilan ishlamaydi"))
+Sale(shop_id: 0, n: 67, price: 13467, mid: 50.25, last: "s300")
+Sale(shop_id: 2, n: 67, price: 13400, mid: 50.0, last: "s299")
+err(Error(message: "items: `tags` bo'yicha guruhlab bo'lmaydi")) err(Error(message: "items: hisob `count` yoki `sum ustun` ko'rinishida bo'lsin: sum title")) err(Error(message: "items: hisob `count` yoki `sum ustun` ko'rinishida bo'lsin: drop table"))
+id 9 300 true
+-id 9 300 true
+title 9 300 true
+-title,price 9 300 true
+hot,-rate 9 300 true
+-hot,title,-id 9 300 true
+rate 9 300 true
+err(Error(message: "Sahifa belgisi noto'g'ri", code: 400)) err(Error(message: "Sahifa belgisi noto'g'ri", code: 400)) err(Error(message: "Sahifa belgisi noto'g'ri", code: 400)) err(Error(message: "Sahifa belgisi noto'g'ri", code: 400))
+err(Error(message: "items: `note` bo'sh bo'lishi mumkin, u bo'yicha `after` ishlamaydi")) err(Error(message: "items: `tags` bo'yicha `after` ishlamaydi")) err(Error(message: "items: `after` `limit` va `skip` bilan ishlamaydi")) err(Error(message: "items: sahifa hajmi kamida 1 bo'lishi kerak"))
+ok(Next(items: [], next: none))
+ok err(Error(message: "Topilmadi", code: 404)) true true ok(0) ok(0)
+ok(2) ok(297) ok(3) ok(300) true true
+ok(1) none ok(0) err(Error(message: "items: `restore` uchun shart kerak. Hammasi uchun: where(\"1 = 1\", [])"))
+err(Error(message: "items: bu qatorlar allaqachon o'chirilgan, butunlay o'chirish uchun `erase`")) ok(1) ok(299) ok(0) err(Error(message: "items: `erase` uchun shart kerak. Hammasi uchun: where(\"1 = 1\", [])"))
+err(Error(message: "items: yumshoq o'chirish yoqilmagan: model jadvaliga `.soft()` qo'shing")) ok(1) ok(2) ok(0)
+some(5) ok(3)
+err(Error(message: "items: `lock` faqat `tx` ichida ishlaydi")) err(Error(message: "items: `count` qatorlarni band qilmaydi, `lock` ni `all` yoki `first` bilan ishlating")) err(Error(message: "items: `set` tartib, limit va qulf bilan ishlamaydi"))
+ok(5)
+ok(3) ok(1) ok([1, 2, 3, 4]) ok(1) ok(0)
+ok(Synced(added: [5], removed: [2, 3])) ok([1, 4, 5]) ok([1]) ok(1) ok([4, 5]) ok(Synced(added: [], removed: [4, 5])) ok([])
+ok(1100) 1099 ok([7]) err(Error(message: "nom noto'g'ri: a b"))

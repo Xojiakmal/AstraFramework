@@ -1,0 +1,177 @@
+// Kun va o'nlik son turlari, tekshiruvlar, xabar tillari va sinov ma'lumoti.
+import astra/app
+import astra/check
+import astra/date
+import astra/decimal
+import astra/lang
+import astra/migrate
+import astra/orm
+import astra/seed
+import astra/test
+import crypto
+import fs
+import json
+import os
+import random
+import sql
+import web
+
+struct Old { id: int, name: str, born: str, left: str }
+
+struct Man { id: int, name: str, born: str, left: Option[str] }
+
+struct Place { city: str }
+
+struct Line { count: int }
+
+struct Form { name: str, born: str, price: str, phone: str, place: Place, lines: List[Line] }
+
+fn men(db: sql.Db) -> orm.Table[Man] { return orm.table(db, "men") }
+
+fn schema[T: Json](t: orm.Table[T], rules: List[migrate.Rule]) -> Result[List[migrate.Schema]] {
+    let s: json.Shape[T] = json.shape()
+    return ok([migrate.schema("men", s.fields, rules)?])
+}
+
+fn reset(db: sql.Db) -> Result[void] {
+    for t in ["men", "astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles", "astra_tickets", "astra_verified", "astra_totp", "astra_codes", "astra_jobs", "astra_failed", "astra_schedule", "astra_cache"] { db.exec("drop table if exists {t}", [])? }
+    return ok()
+}
+
+fn clean(dir: str) -> Result[void] {
+    for x in fs.list(dir)? { fs.remove("{dir}/{x}")? }
+    return fs.remove(dir)
+}
+
+fn yes(q: str) -> Option[bool] { return some(true) }
+
+// Matn ustuni kunga aylanadi va qaytadi, qiymat bir xil qoladi.
+fn days(url: str) -> Result[void] {
+    let db = sql.open(url)?
+    reset(db)?
+    let dir = "/tmp/astra-kinds-{crypto.token()}"
+    let old: orm.Table[Old] = orm.table(db, "men")
+    print(schema(old, [migrate.day("id")]), schema(old, [migrate.day("yoq")]))
+    migrate.make(dir, schema(old, [])?, "", false, yes)?
+    migrate.up(db, url, dir)?
+    old.create({"name": "Ali", "born": "1990-02-28", "left": ""})?
+    old.create({"name": "Vali", "born": "2000-02-29", "left": "2026-12-31"})?
+    migrate.make(dir, schema(men(db), [migrate.day("born"), migrate.day("left"), migrate.index("born")])?, "", false, yes)?
+    migrate.up(db, url, dir)?
+    for m in men(db).order("id").all()? { print(m) }
+    men(db).create({"name": "Olim", "born": "1985-12-01", "left": json.Json.null})?
+    print(men(db).where("born >= ?", ["1990-01-01"]).order("-born").all()?.map(fn(m: Man) -> str { return m.name }))
+    let next = men(db).order("born").after("", 2)?
+    print(next.items.len, men(db).order("born").after(next.next.or_else(""), 2)?.items[0].born)
+    print(men(db).eq("born", "2000-02-29").count()?, men(db).update(1, {"born": "1991-03-04"}).is_ok(), men(db).find(1)?.born)
+    let rows = men(db).order("id").all()?
+    men(db).update_all([orm.with(rows[0], {"born": "1970-05-06"}), orm.with(rows[1], {"left": json.Json.null})])?
+    print(men(db).order("id").all()?.map(fn(m: Man) -> str { return "{m.born} {m.left}" }))
+    migrate.down(db, url, dir)?
+    print(old.find(1)?.born, old.find(2)?)
+    // Kun bo'lmagan matn jimgina o'tib ketmaydi.
+    old.create({"name": "X", "born": "2026-02-31", "left": ""})?
+    print(migrate.up(db, url, dir).is_err())
+    clean(dir)?
+    reset(db)?
+    db.close()
+    return ok()
+}
+
+fn numbers() {
+    for s in ["12.5", "12", "-0.05", "0.1", "12.345", "1.", ".5", "", "-", "1e3", "1,5", " 7.25 ", "1.2.3", "92233720368547758070"] { print("{s} {decimal.parse(s, 2)}") }
+    print(decimal.parse("5", 0), decimal.parse("5.1", 0))
+    for n in [1250, -5, 0, 7, -12345, 100] { print(decimal.format(n, 2), decimal.format(n, 0)) }
+    // 12%, yarmi kattasiga, ishorasidan qat'i nazar.
+    print(decimal.share(1000, 12, 100), decimal.share(125, 50, 100), decimal.share(-125, 50, 100), decimal.share(124, 1, 3), decimal.share(125, 1, 3), decimal.share(9000000000000000000, 1, 2))
+    print(date.is_day("2028-02-29"), date.is_day("2027-02-29"), date.is_day("2027-1-1"), date.is_day("2027-01-01 10:00"), date.is_day(""))
+    print(date.shift("2027-12-31", 1), date.shift("2027-03-01", -1), date.shift("x", 1), date.days("2027-01-01", "2028-01-01"), date.days("1960-01-02", "1960-01-01"))
+    print(date.today(5).len)
+}
+
+fn langs() {
+    for h in ["ru-RU,ru;q=0.9,en;q=0.8", "en;q=0.4, ru;q=0.5", "de, *;q=0.5", "", "uz;q=0, en", ";;,,q=", "RU"] { print(lang.pick(h, ["uz", "ru", "en"])) }
+    print(lang.pick("en", ["uz"]), lang.fill("% dan % gacha", ["1", "%"]), lang.fill("100%", []))
+}
+
+fn save(c: app.Ctx, f: Form) -> Result[Man] {
+    check.all([
+        check.length("name", f.name, 3, 5),
+        check.day("born", f.born),
+        check.number("price", f.price, 2),
+        check.matches("phone", f.phone, """\+998\d{9}""").say("Telefon +998 bilan"),
+        check.unique("name", men(c.db).eq("name", f.name))?
+    ] + check.inside("place", [check.required("city", f.place.city)]) + check.each("lines", f.lines, fn(x: Line) -> List[check.Check] { return [check.range("count", x.count, 1, 9)] }))?
+    return men(c.db).create({"name": f.name, "born": f.born, "left": json.Json.null})
+}
+
+fn build(x: app.App) -> Result[app.App] {
+    var a = x
+    a.langs = ["uz", "ru", "en"]
+    a.model(men(a.db), [migrate.day("born"), migrate.day("left")])
+    a.post("/men", save)
+    a.get("/men/:id", fn(c: app.Ctx) -> Result[Man] { return men(c.db).find(c.req.int("id")?) })
+    a.get("/me", fn(c: app.Ctx) -> Result[int] { return c.user() })
+    a.page("/lang", fn(c: app.Ctx) -> Result[web.Reply] { return web.text(200, lang.current()) })
+    a.group("/en", fn(g: app.App) -> Result[app.App] {
+        var b = g
+        b.use(fn(c: app.Ctx, next: fn(app.Ctx) -> Result[web.Reply]) -> Result[web.Reply] {
+            lang.set("en")
+            return next(c)
+        })
+        b.get("/me", fn(c: app.Ctx) -> Result[int] { return c.user() })
+        b.seed(fn(db: sql.Db) -> Result[void] {
+            men(db).create({"name": seed.name(), "born": "2001-01-01", "left": json.Json.null})?
+            return ok()
+        })
+        return ok(b)
+    })?
+    return ok(a)
+}
+
+fn flow(t: test.Client) -> Result[void] {
+    let bad: json.Json = {"name": "ab", "born": "2027-02-30", "price": "1.234", "phone": "+998901234567x", "place": {"city": " "}, "lines": [{"count": 1}, {"count": 10}]}
+    for l in ["uz", "ru", "en"] { print(t.request("POST", "/men", {"Content-Type": "application/json", "Accept-Language": l}, json.encode(bad))?.body) }
+    let good: json.Json = {"name": "Ali", "born": "2000-02-29", "price": "1.23", "phone": "+998901234567", "place": {"city": "Buxoro"}, "lines": json.Json.list([])}
+    print(t.post("/men", good)?.status, t.post("/men", good)?.body)
+    print(check.exists("id", men(t.db).eq("name", "Ali"))?, check.exists("id", men(t.db).eq("name", "yoq"))?)
+    print(check.matches("a", "a\n", "a").error, check.matches("a", "xb", "a|b").error, check.matches("a", "b", "a|b").error, check.matches("a", "a", "(").error != "")
+    for url in ["/men/0", "/men/x", "/me", "/en/me", "/yoq", "/lang"] {
+        let r = t.request("GET", url, {"Accept-Language": "ru"}, "")?
+        print(url, r.status, r.body, r.headers.get("vary"))
+    }
+    print(t.request("PUT", "/me", {"Accept-Language": "en"}, "")?.body)
+    print(t.request("GET", "/yoq", {"Accept-Language": "ru", "Accept": "text/html"}, "")?.body.contains("<html lang=\"ru\">"))
+    return ok()
+}
+
+fn fakes() {
+    random.seed(7)
+    let one = [seed.name(), seed.email(), seed.phone(), seed.words(4), seed.text(2)]
+    random.seed(7)
+    print(one == [seed.name(), seed.email(), seed.phone(), seed.words(4), seed.text(2)], seed.words(0) == "")
+    print(one[1].ends_with("@example.com"), one[2].len, one[3].split(" ").len, one[4].split(". ").len)
+    let now = date.now()
+    print(now - seed.time(3) <= 3 * 86400, seed.time(0) <= date.now())
+}
+
+fn main() -> Result[void] {
+    let url = os.env("TEST_DATABASE_URL").or_else("sqlite::memory:")
+    numbers()
+    langs()
+    fakes()
+    days(url)?
+    let dir = "/tmp/astra-kinds-{crypto.token()}"
+    let site = fn(x: app.App) -> Result[app.App] {
+        var a = build(x)?
+        a.migrations = dir
+        return ok(a)
+    }
+    let a = site(app.open("sqlite::memory:")?)?
+    a.call("make:migration", [])?
+    print(a.call("seed", []))
+    a.call("migrate", [])?
+    print(a.call("seed", ["7"]), a.call("seed", ["x"]), a.call("seed", ["1", "2"]), men(a.db).count()?)
+    print(test.run(site, [test.case("tekshirish va til", flow)]))
+    return clean(dir)
+}

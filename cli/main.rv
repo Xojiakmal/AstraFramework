@@ -17,6 +17,7 @@ fn _help() -> Result[void] {
         "  astra make:job NOM              fonda bajariladigan ish",
         "  astra make:migration            modellardagi o'zgarishni migratsiyaga yozish",
         "  astra migrate | rollback | status",
+        "  astra seed [SON]                sinov ma'lumoti (`a.seed`)",
         "  astra work                      navbat va jadval ishchisi",
         "  astra schedule | routes | failed | retry | forget",
         "  astra build [-o FAYL]           serverga qo'yiladigan bitta dastur",
@@ -24,7 +25,7 @@ fn _help() -> Result[void] {
         "  astra update [--force]          loyihadagi framework'ni o'rnatilgan versiyaga yangilash",
         "",
         "make:model maydonlari: NOM:TUR[:null][:unique][:index]",
-        "  turlar: str (255 belgigacha), text, int, float, bool, ref (NOM_id:ref yoki NOM_id:ref:JADVAL)",
+        "  turlar: str (255 belgigacha), text, int, float, bool, day (2027-01-31), ref (NOM_id:ref yoki NOM_id:ref:JADVAL)",
         "  --api: /api/NOMLAR yo'llari ham yoziladi"
     ].join("\n"))
     return ok()
@@ -33,7 +34,7 @@ fn _help() -> Result[void] {
 let _KEYWORDS = "fn struct enum let var if else while for in match return break continue and or not true false inout self import extern spawn ok err some none print input args str int float bool min max channel panic"
 
 // Standart va Astra modullari hamda tayyor fayllardagi nomlar: loyiha moduli ular bilan to'qnashmasin.
-let _TAKEN = "fs os json http sqlite sql crypto web memo smtp again app auth cache check date env mail migrate openapi orm queue schedule test text totp watch main site build me index show create update delete add run push table data start"
+let _TAKEN = "fs os json http sqlite sql crypto web memo smtp again app auth cache check date decimal env lang mail migrate openapi orm queue schedule seed test text totp watch main site build me index show create update delete add run push table data start"
 
 fn _raven() -> str { return os.env("RAVEN").or_else("raven") }
 
@@ -248,7 +249,7 @@ fn _connect(dir: str, name: str) -> Result[void] {
 
 struct Field {
     name: str
-    // str text int float bool ref
+    // str text int float bool day ref
     kind: str
     table: str
     null: bool
@@ -262,7 +263,7 @@ fn _field(raw: str) -> Result[Field] {
     if not _word(name) or _KEYWORDS.split(" ").contains(name) { return err("maydon nomi noto'g'ri: {raw}") }
     if ["id", "created_at", "updated_at"].contains(name) { return err("`{name}` o'zi qo'shiladi") }
     let kind = parts.get(1).or_else("")
-    if not ["str", "text", "int", "float", "bool", "ref"].contains(kind) { return err("maydon `nom:tur` ko'rinishida bo'lsin, tur: str text int float bool ref: {raw}") }
+    if not ["str", "text", "int", "float", "bool", "day", "ref"].contains(kind) { return err("maydon `nom:tur` ko'rinishida bo'lsin, tur: str text int float bool day ref: {raw}") }
     var f = Field(name: name, kind: kind, table: "", null: false, unique: false, index: false)
     for p in parts.slice(2, parts.len) {
         match p {
@@ -286,6 +287,7 @@ fn _field(raw: str) -> Result[Field] {
 fn Field._type(self) -> str {
     let t = match self.kind {
         "text" => "str"
+        "day" => "str"
         "ref" => "int"
         _ => self.kind
     }
@@ -315,6 +317,7 @@ fn _model(rest: List[str]) -> Result[void] {
     for f in fields {
         rows += "    {f.name}: {f._type()}\n"
         if f.kind == "text" { rules.push("migrate.long(\"{f.name}\")") }
+        if f.kind == "day" { rules.push("migrate.day(\"{f.name}\")") }
         if f.kind == "ref" { rules.push("migrate.{if f.null { "nullify" } else { "cascade" }}(\"{f.name}\", \"{f.table}\")") }
         if f.unique { rules.push("migrate.unique(\"{f.name}\")") } else if f.index { rules.push("migrate.index(\"{f.name}\")") }
     }
@@ -359,6 +362,7 @@ fn _api(name: str, many: str, type: str, fields: List[Field]) -> str {
             continue
         }
         rows += "    {f.name}: {f._type()}\n"
+        if f.kind == "day" { checks.push("check.day(\"{f.name}\", f.{f.name}{if f.null { ".or_else(\"2000-01-01\")" } else { "" }})") }
         if f.null { continue }
         if f.kind == "str" { checks.push("check.length(\"{f.name}\", f.{f.name}, 1, 255)") }
         if f.kind == "text" { checks.push("check.required(\"{f.name}\", f.{f.name})") }

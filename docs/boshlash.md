@@ -42,6 +42,8 @@ astra test
 
 Birinchi buyruq `models/post.rv` va `/api/posts` yo'llarini yozadi: o'qish hammaga ochiq, yozish kirganlarga, o'zgartirish faqat egasiga. Ikkinchisi struct'dagi o'zgarishni migratsiya fayliga aylantiradi, uchinchisi uni bazada bajaradi.
 
+Maydon turlari: `str`, `text`, `int`, `float`, `bool`, `day` (`2027-01-31`), `ref`. Oxiriga `:null`, `:unique`, `:index` qo'shiladi.
+
 To'liq namuna: [examples/blog](../examples/blog). Unda sayt, JSON API, izoh haqida xat va haftalik xat bor.
 
 ## Buyruqlar
@@ -53,6 +55,7 @@ To'liq namuna: [examples/blog](../examples/blog). Unda sayt, JSON API, izoh haqi
 | `astra make:model`, `make:handler`, `make:job` | tayyor fayl |
 | `astra make:migration [nom] [--yes] [--empty]` | migratsiya yozish; `--yes` savollarga rozi bo'ladi, `--empty` qo'lda SQL yozish uchun |
 | `astra migrate`, `rollback`, `status` | migratsiyani bajarish, qaytarish, holati |
+| `astra seed [SON]` | `a.seed` bilan yozilgan sinov ma'lumoti; son berilsa, har safar bir xil |
 | `astra work [--queue a,b] [--threads N] [--limit SONIYA] [--once]` | navbat va jadval ishchisi |
 | `astra failed`, `retry ID\|all`, `forget ID\|all` | muvaffaqiyatsiz ishlar |
 | `astra schedule`, `astra routes` | jadvaldagi ishlar va yo'llar ro'yxati |

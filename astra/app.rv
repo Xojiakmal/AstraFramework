@@ -4,6 +4,7 @@ import astra/cache
 import astra/check
 import astra/date
 import astra/env
+import astra/lang
 import astra/mail
 import astra/migrate
 import astra/openapi
@@ -18,6 +19,7 @@ import fs
 import json
 import memo
 import os
+import random
 import sql
 import web
 
@@ -190,6 +192,7 @@ fn Ctx.attempt(self, table: str, col: str, login: str, password: str) -> Result[
 fn Ctx.page(self, name: str, data: json.Json) -> Result[web.Reply] {
     var vars = self.vars
     vars["csp_nonce"] = web.nonce()
+    if not vars.has("lang") { vars["lang"] = lang.current() }
     return web.page(200, name, _merge(vars, data))
 }
 
@@ -305,6 +308,8 @@ struct App {
     // Xato sahifasi shabloni: `code`, `error` va `fields` beriladi, middleware qiymatlari (`vars`) yo'q.
     error_view: str
     migrations: str
+    // Framework xabarlarining tillari: uz, en, ru. Birinchisi asosiysi.
+    langs: List[str]
     // Kirish urinishlarini cheklash. Faqat testlarda o'chiriladi.
     limits: bool
     // Ishlab chiqish rejimi: `astra serve` o'zi yoqadi, serverdagi dasturda o'chiq.
@@ -326,6 +331,7 @@ struct App {
     _jobs: List[queue.Handler]
     _tasks: List[schedule.Task]
     _policies: List[Policy]
+    _seeds: List[fn(sql.Db) -> Result[void]]
     _watch: bool
     _wrong: str
 }
@@ -364,6 +370,7 @@ fn open(url: str) -> Result[App] {
         login: "",
         error_view: "",
         migrations: "migrations",
+        langs: ["uz"],
         limits: true,
         dev: os.env("RAVEN_WATCH").or_else("") != "",
         job_limit: 3600,
@@ -382,6 +389,7 @@ fn open(url: str) -> Result[App] {
         _jobs: [],
         _tasks: [],
         _policies: [],
+        _seeds: [],
         _watch: false,
         _wrong: ""
     ))
@@ -599,6 +607,7 @@ fn App.group(inout self, prefix: str, build: fn(App) -> Result[App]) -> Result[v
     g._jobs = []
     g._tasks = []
     g._policies = []
+    g._seeds = []
     g._watch = false
     let done = build(g)?
     if done._wrong != "" { self._note(done._wrong) }
@@ -631,6 +640,7 @@ fn App.group(inout self, prefix: str, build: fn(App) -> Result[App]) -> Result[v
     for j in done._jobs { self._handle(j.name, j.run) }
     if done._docs_at != "" { self._docs_at = done._docs_at }
     self._tasks = self._tasks + done._tasks
+    self._seeds = self._seeds + done._seeds
     for p in done._policies { self._law(p) }
     if done._watch { self._note("`watch` guruhdan tashqarida chaqiriladi") }
     return ok()
@@ -711,6 +721,22 @@ fn App.docs(inout self, path: str) {
     self._docs_at = at
 }
 
+// Sinov ma'lumoti: `seed` buyrug'i hammasini qo'shilgan tartibda, bitta tranzaksiyada bajaradi. Tayyor qiymatlar `astra/seed` da.
+fn App.seed(inout self, f: fn(sql.Db) -> Result[void]) { self._seeds.push(f) }
+
+fn App._fill(self, rest: List[str]) -> Result[void] {
+    if rest.len > 1 { return err("ishlatilishi: seed [SON]") }
+    if rest.len == 1 { random.seed(rest[0].to_int().or_err("`seed` dan keyin butun son yoziladi: {rest[0]}")?) }
+    if self._seeds.len == 0 { return err("sinov ma'lumoti yozilmagan: `a.seed(...)`") }
+    if self._waiting()? > 0 { return err("avval `migrate` buyrug'ini bajaring") }
+    self.db.tx(fn(d: sql.Db, all: List[fn(sql.Db) -> Result[void]]) -> Result[void] {
+        for f in all { f(d)? }
+        return ok()
+    }, self._seeds)?
+    print("Sinov ma'lumoti yozildi")
+    return ok()
+}
+
 // O'z buyrug'ingiz: `dastur nom a b` uni `["a", "b"]` bilan chaqiradi.
 fn App.command(inout self, name: str, about: str, f: fn(App, List[str]) -> Result[void]) { self._commands.push(Command(name: name, about: about, _run: f)) }
 
@@ -735,7 +761,7 @@ fn _known(r: Result[web.Reply]) -> Result[web.Reply] {
 
 fn _error(r: web.Req, code: int, message: str, login: str, view: str) -> Result[web.Reply] {
     let fields = if code == 422 { check.fields(message) } else { {} }
-    let short = if fields.len > 0 { "Ma'lumotlar noto'g'ri to'ldirilgan" } else { message }
+    let short = if fields.len > 0 { lang.say("Ma'lumotlar noto'g'ri to'ldirilgan", []) } else { lang.known(message) }
     if not r.header("accept").or_else("").contains("text/html") {
         var body: Map[str, json.Json] = {"error": short}
         if fields.len > 0 { body["fields"] = fields }
@@ -744,9 +770,9 @@ fn _error(r: web.Req, code: int, message: str, login: str, view: str) -> Result[
     if code == 401 and login != "" and r.method == "GET" and r.path != login {
         return web.redirect("{login}?next={text.escape(r.url())}")
     }
-    if view != "" { return web.page(code, view, {"code": code, "error": short, "fields": fields, "csp_nonce": web.nonce()}) }
+    if view != "" { return web.page(code, view, {"code": code, "error": short, "fields": fields, "csp_nonce": web.nonce(), "lang": lang.current()}) }
     let style = "body\{font:18px/1.5 system-ui,sans-serif;max-width:40rem;margin:15vh auto;padding:0 1rem\}h1\{font-size:4rem;margin:0\}p\{white-space:pre-wrap\}"
-    return web.html(code, "<!doctype html><html lang=\"uz\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{code}</title><style nonce=\"{web.nonce()}\">{style}</style><h1>{code}</h1><p>{text.html(message)}</p></html>")
+    return web.html(code, "<!doctype html><html lang=\"{lang.current()}\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{code}</title><style nonce=\"{web.nonce()}\">{style}</style><h1>{code}</h1><p>{text.html(if fields.len > 0 { message.replace(message.split("\n")[0], short) } else { short })}</p></html>")
 }
 
 // ---- Ishga tushirish ----
@@ -794,6 +820,19 @@ fn App.mount(self) -> Result[web.App[State]] {
     w.log_json = self.log_json
     w.csp = self.csp
     w.hsts = self.hsts
+    if self.langs.len == 0 { return err("`langs` da kamida bitta til bo'lsin") }
+    let langs = self.langs
+    let many = langs != ["uz"]
+    if many {
+        w.use(fn(r: web.Req, s: State, next: web.Next[State]) -> Result[web.Reply] {
+            lang.set(lang.pick(r.header("accept-language").or_else(""), langs))
+            var rep = next.run(r, s)?
+            // Oraliq kesh bir tildagi sahifani boshqasiga bermasin.
+            let old = rep.headers.get_or("Vary", "")
+            rep.headers["Vary"] = if old == "" { "Accept-Language" } else { "{old}, Accept-Language" }
+            return ok(rep)
+        })
+    }
     if fs.is_dir(self.views) { w.templates(self.views)? }
     let dev = self.dev
     let log = self.log
@@ -837,6 +876,8 @@ fn App.mount(self) -> Result[web.App[State]] {
     let login = self.login
     let view = self.error_view
     w.on_error(fn(r: web.Req, s: State, code: int, text: str) -> Result[web.Reply] {
+        // Xato middleware'gacha chiqqan bo'lishi mumkin; u tanlagan til esa o'zgarmaydi.
+        if many and not lang.chosen() { lang.set(lang.pick(r.header("accept-language").or_else(""), langs)) }
         if dev or slow > 0 {
             let seen = sql.seen()
             if log and seen.len > 0 { watch.slow(seen, slow, dev, as_json, r.path) }
@@ -999,6 +1040,7 @@ fn App.call(self, name: str, rest: List[str]) -> Result[void] {
             return ok()
         }
         "make:migration" => return self._make(rest)
+        "seed" => return self._fill(rest)
         "routes" => {
             for r in self._routes { print("{r.method}{" ".repeat(6 - r.method.len)} {r.path}{if r.roles.len > 0 { "  [{r.roles.join(", ")}]" } else if r.user { "  [kirgan]" } else { "" }}{if r.scopes.len > 0 { "  <{r.scopes.join(", ")}>" } else { "" }}{if r.about == "" { "" } else { "  {r.about}" }}") }
             for s in self._sockets { print("WS     {s.path}") }
@@ -1022,7 +1064,7 @@ fn App.call(self, name: str, rest: List[str]) -> Result[void] {
             return ok()
         }
         _ => {
-            print("Buyruqlar: serve, migrate, rollback, status, make:migration [nom] [--yes] [--empty], routes,")
+            print("Buyruqlar: serve, migrate, rollback, status, make:migration [nom] [--yes] [--empty], seed [SON], routes,")
             print("  work [--queue a,b] [--threads N] [--limit SONIYA] [--once], schedule, failed, retry ID|all, forget ID|all")
             for c in self._commands { print("  {c.name}  {c.about}") }
             return err("noma'lum buyruq: {name}")
