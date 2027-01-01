@@ -34,6 +34,20 @@ Shu bitta funksiya JSON yoki formani o'qiydi, tekshiradi, bazaga yozadi, javob q
 - OpenAPI hujjati va sinab ko'rish sahifasi
 - Tarmoqsiz, tranzaksiyadagi testlar
 
+## Tezlik
+
+Bir xil ilova, bitta mashina, bitta PostgreSQL, hammasi ORM orqali. So'rov/s, 2027-01-01, AMD Ryzen 7 PRO 5850U (serverga 8 oqim, bazaga 4 oqim ajratilgan):
+
+| Test | Astra | Eng tez Laravel 13 | Eng tez Django 6.1 | Eng yaxshisidan |
+|---|---:|---:|---:|---:|
+| JSON | 207335 | 8304 | 15408 | 13.5 baravar |
+| 1 so'rov | 71772 | 5419 | 5445 | 13.2 baravar |
+| 20 so'rov | 4030 | 955 | 672 | 4.2 baravar |
+| Fortunes (HTML) | 75557 | 4675 | 4220 | 16.2 baravar |
+| 20 yangilash | 1648 | 457 | 352 | 3.6 baravar |
+
+Noutbukdagi bir martalik o'lchov. Shartlar, hamma variantlar va o'zingiz o'lchash uchun buyruqlar: [bench](bench/README.md).
+
 ## O'rnatish
 
 Linux, C kompilyatori va Raven kerak.

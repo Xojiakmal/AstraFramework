@@ -1,0 +1,75 @@
+// O'lchov ilovasi: hamma so'rov ORM orqali, Laravel va Django'dagi kabi.
+import astra/app
+import astra/orm
+import os
+import sql
+import web
+
+struct World {
+    id: int
+    randomnumber: int
+}
+
+struct Fortune {
+    id: int
+    message: str
+}
+
+struct Message { message: str }
+
+struct Count { n: int }
+
+fn worlds(db: sql.Db) -> orm.Table[World] { return orm.table(db, "world") }
+
+fn stories(db: sql.Db) -> orm.Table[Fortune] { return orm.table(db, "fortune") }
+
+// 1 dan 10000 gacha son. Raven'da tasodifiy son moduli yo'q, shuning uchun urug' soatdan olinadi.
+fn random(inout seed: int) -> int {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed / 65536 % 10000 + 1
+}
+
+fn seed() -> int { return int(os.clock() * 1000000000.0) % 2147483648 }
+
+fn hello(c: app.Ctx) -> Result[Message] { return ok(Message(message: "Hello, World!")) }
+
+fn one(c: app.Ctx) -> Result[World] {
+    var s = seed()
+    return worlds(c.db).find(random(&s))
+}
+
+fn queries(c: app.Ctx, q: Count) -> Result[List[World]] {
+    var s = seed()
+    var rows: List[World] = []
+    for _ in 0..q.n { rows.push(worlds(c.db).find(random(&s))?) }
+    return ok(rows)
+}
+
+fn updates(c: app.Ctx, q: Count) -> Result[List[World]] {
+    var s = seed()
+    var rows: List[World] = []
+    for _ in 0..q.n {
+        let w = worlds(c.db).find(random(&s))?
+        rows.push(worlds(c.db).update(w.id, {"randomnumber": random(&s)})?)
+    }
+    return ok(rows)
+}
+
+fn fortunes(c: app.Ctx) -> Result[web.Reply] {
+    var rows = stories(c.db).all()?
+    rows.push(Fortune(id: 0, message: "Additional fortune added at request time."))
+    rows.sort_by(fn(a: Fortune, b: Fortune) -> bool { return a.message < b.message })
+    return c.page("fortunes.html", {"fortunes": rows})
+}
+
+fn main() -> Result[void] {
+    var a = app.open("postgres://bench:bench@127.0.0.1:5433/bench")?
+    a.port = 8106
+    a.log = false
+    a.get("/json", hello)
+    a.get("/db", one)
+    a.get_with("/queries", queries)
+    a.get_with("/updates", updates)
+    a.page("/fortunes", fortunes)
+    return a.serve()
+}

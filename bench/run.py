@@ -24,6 +24,7 @@ SERVERS = {
     "django-gunicorn": (8103, DJ + "gunicorn hello.wsgi -b 127.0.0.1:8103 -w 16 -k gthread --threads 4 --keep-alive 75 --backlog 4096 --log-level error".split()),
     "django-uvicorn": (8104, ["-e", "ASYNC=1", "-e", "POOL=8"] + DJ + "uvicorn hello.asgi:application --host 127.0.0.1 --port 8104 --workers 8 --loop uvloop --http httptools --no-access-log --log-level error".split()),
     "raven-web": (8105, ["astra-raven"]),
+    "astra": (8106, ["astra-bench"]),
 }
 LEVELS = (64, 256)
 SECONDS = int(os.environ.get("SECONDS_EACH", "3"))
