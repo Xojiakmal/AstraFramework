@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block main %}
+<img src="{{ asset("/static/logo.png") }}" alt="Astra" width="160" height="123">
 <h1>{% if me %}Salom, {{ me.name }}!{% else %}Astra ishlayapti{% end %}</h1>
 <p>Bu sahifa <code>templates/home.html</code> da, yo'li esa <code>handlers/home.rv</code> da. Faylni o'zgartirib saqlang: server o'zi yangilanadi.</p>
 <ul>

@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/img/logo.png" alt="Astra logotipi" width="320"></p>
+
 # Astra
 
 [Raven](https://github.com/Xojiakmal/RavenLanguage) tili uchun to'liq veb-framework. Dastur bitta mashina kodidagi faylga yig'iladi.
