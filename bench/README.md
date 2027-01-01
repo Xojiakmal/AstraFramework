@@ -15,6 +15,10 @@ Yadrolar ajratilgan: server 0-7, PostgreSQL 8-11, yuk beruvchi (`wrk`) 12-15. Ha
 | Laravel FPM | 2631 | 1748 | 738 (2 xato) | 1722 | 401 |
 | Django gunicorn | **16701** | **5672** | 722 | 4513 | 369 |
 | Django uvicorn | 6704 | 2988 | 382 | 2641 | 205 |
-| Raven `web` | 70742 | | | | |
+| Raven `web` + `sql` | 71191 | 50695 | 4252 | 47885 | 1770 |
 
-Qalin sonlar: Astra har testda o'tishi kerak bo'lgan natija. Noutbukda bir martalik o'lchov, server mashinasida sonlar boshqacha bo'ladi.
+Qalin sonlar: Astra har testda o'tishi kerak bo'lgan natija. Raven qatori framework'siz, sof SQL bilan; qolganlari ORM bilan. Shuning uchun u Astra natijasi emas, faqat yuqori chegara.
+
+Noutbukda bir martalik o'lchov, server mashinasida sonlar boshqacha bo'ladi.
+
+Raven ilovasini yig'ish: `cd bench/raven && raven build main.rv -o main && docker build -t astra-raven .`
