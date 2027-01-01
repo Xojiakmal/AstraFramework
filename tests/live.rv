@@ -106,7 +106,12 @@ fn two(dir: str, url: str) -> Result[void] {
     print(post(one, "text=a")?, post(other, "text=b")?, post(one, "text=c&undo=on")?)
     let db = sql.open(url)?
     if db.kind() == "postgres" {
-        // Tinglovchi ulanishlari uzilsa, serverlar qayta ulanadi.
+        // Tinglovchi ulanishlari uzilsa, serverlar qayta ulanadi. Sekin mashinada ular hali ulanmagan bo'lishi mumkin.
+        for _ in 0..500 {
+            let on: List[One] = db.select("select count(*) as n from pg_stat_activity where datname = current_database() and query ilike 'listen%'", [])?
+            if on[0].n == 2 { break }
+            os.sleep(0.02)
+        }
         let _ = db.query("select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and query ilike 'listen%'", [])?
     }
     live.publish(db, "boshqa", "begona")?
