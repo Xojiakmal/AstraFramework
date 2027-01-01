@@ -24,6 +24,14 @@ struct NewPost { title: str, user_id: int, tags: List[str] }
 
 struct Card { id: int, title: str }
 
+struct Link { post_id: int, tag_id: int }
+
+// Turi boshqa qiymat hech bir bazada jimgina mos kelmaydi.
+fn misfits(db: sql.Db) {
+    print(users(db).eq("name", 0).remove(), users(db).any("name", ["a", 1]).all(), users(db).eq("id", "1").all())
+    print(posts(db).eq("tags", []).all(), users(db).eq("yoq", 1).all(), posts(db).eq("views", 1.5).all(), users(db).count())
+}
+
 fn posts(db: sql.Db) -> orm.Table[Post] { return orm.table(db, "posts") }
 
 fn users(db: sql.Db) -> orm.Table[User] { return orm.table(db, "users") }
@@ -34,6 +42,30 @@ fn titles(xs: List[Post]) -> List[str] {
     var out: List[str] = []
     for x in xs { out.push(x.title) }
     return out
+}
+
+fn more(db: sql.Db) -> Result[void] {
+    let links: orm.Table[Link] = orm.table(db, "post_tags")
+    print(links.create({"post_id": 7000, "tag_id": 1}), links.eq("post_id", 7000).remove())
+    if db.kind() == "mysql" { print(users(db).create({"id": 0, "name": "nol"})?.id > 0) } else { print(true) }
+    print(users(db).create({"id": 9000, "name": "aniq"}))
+    // Teng qiymatli tartibda sahifalar kesishmaydi.
+    posts(db).where("1 = 1", []).set({"views": 1})?
+    var seen: Map[int, bool] = {}
+    for n in 1..14 {
+        for p in posts(db).order("views").page(n, 20)?.items { seen[p.id] = true }
+    }
+    print(seen.len == posts(db).count()?)
+    // 500 tadan ko'p bog'langan yozuvda ham tartib saqlanadi.
+    var many: List[json.Json] = []
+    for i in 0..1200 { many.push({"id": 20000 + i, "name": "{9999 - i}"}) }
+    tags(db).create_all(many)?
+    db.exec("insert into post_tags(post_id, tag_id) select 5000, id from tags where id >= 20000", [])?
+    let owner = [User(id: 5000, name: "")]
+    let got = tags(db).order("name").load_through(owner, fn(u: User) -> int { return u.id }, "post_tags", "post_id", "tag_id")?
+    print(got[5000].len, got[5000][0].name, got[5000][1199].name)
+    print(tags(db).limit(3).load_through(owner, fn(u: User) -> int { return u.id }, "post_tags", "post_id", "tag_id").is_err(), posts(db).limit(3).load_many(owner, fn(u: User) -> int { return u.id }, "user_id").is_err())
+    return ok()
 }
 
 fn run(url: str) -> Result[void] {
@@ -89,9 +121,11 @@ fn run(url: str) -> Result[void] {
     let got = tags(db).order("id").load_through(some_posts, fn(p: Post) -> int { return p.id }, "post_tags", "post_id", "tag_id")?
     for x in some_posts { print(x.title, got[x.id]) }
     let cards: orm.Table[Card] = orm.table(db, "posts")
-    print(cards.eq("views", 20).all()?.len, orm.with(Card(id: 1, title: "a"), {"author": ali}))
+    print(cards.where("views = ?", [20]).all()?.len, orm.with(Card(id: 1, title: "a"), {"author": ali}))
     let bad: orm.Table[int] = orm.table(db, "posts")
     print(bad.all())
+    misfits(db)
+    more(db)?
     for t in ["post_tags", "posts", "users", "tags"] { db.exec("drop table {t}", [])? }
     return ok()
 }

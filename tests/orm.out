@@ -56,3 +56,11 @@ T7 []
 T8 []
 1 {"id":1,"title":"a","author":{"id":1,"name":"Ali"}}
 err(Error(message: "posts: jadval qatori struct bo'lishi kerak"))
+err(Error(message: "users: `name` maydoni `str` turida, berilgan qiymat unga mos emas: 0")) err(Error(message: "users: `name` maydoni `str` turida, berilgan qiymat unga mos emas: 1")) err(Error(message: "users: `id` maydoni `int` turida, berilgan qiymat unga mos emas: \"1\""))
+err(Error(message: "posts: `tags` maydoni `json` turida, berilgan qiymat unga mos emas: []")) err(Error(message: "users: struct'da `yoq` maydoni yo'q. Shartni `where` bilan yozing")) err(Error(message: "posts: `views` maydoni `int` turida, berilgan qiymat unga mos emas: 1.5")) ok(2)
+ok(Link(post_id: 7000, tag_id: 1)) ok(1)
+true
+ok(User(id: 9000, name: "aniq"))
+true
+1200 8800 9999
+true true

@@ -1,0 +1,228 @@
+// Migratsiyaning qiyin holatlari: tur o'zgarishi, band nomlar, uzilib qolgan va parallel ishlar.
+import astra/migrate
+import astra/orm
+import fs
+import json
+import os
+import sql
+
+enum Kind { a, b }
+
+struct Home { city: str }
+
+struct A { id: int, n: Option[int], s: str, f: bool, k: int, b: Option[str] }
+
+struct B { id: int, n: str, s: str, f: int, k: bool, b: str }
+
+struct Obj { id: int, code: str, home: Home }
+
+struct Less { id: int }
+
+struct StrKey { id: str, n: int }
+
+struct Email { id: int, email: str }
+
+struct Login { id: int, login: str }
+
+struct Both { id: int, login: str, email: str }
+
+struct Child { id: int, a_id: int }
+
+struct Clash { id: int, a_b: int, c: int, a: int, b_c: int }
+
+fn model[T: Json](t: Option[T], name: str, rules: List[migrate.Rule]) -> Result[migrate.Schema] {
+    let s: json.Shape[T] = json.shape()
+    return migrate.schema(name, s.fields, rules)
+}
+
+fn yes(q: str) -> Option[bool] {
+    print("  ? {q}")
+    return some(true)
+}
+
+fn quiet(q: str) -> Option[bool] { return some(true) }
+
+fn clear(db: sql.Db, dir: str) -> Result[void] {
+    for t in ["kid", "t", "t2", "raw"] { db.exec("drop table if exists {t}", [])? }
+    for t in ["astra_migrations", "astra_sessions", "astra_tokens", "astra_passwords", "astra_roles"] { db.exec("drop table if exists {t}", [])? }
+    if fs.is_dir(dir) {
+        for f in fs.list(dir)? { fs.remove("{dir}/{f}")? }
+    }
+    return ok()
+}
+
+fn step(db: sql.Db, url: str, dir: str, models: List[migrate.Schema]) -> Result[void] {
+    migrate.make(dir, models, "", false, yes)?
+    print(migrate.up(db, url, dir))
+    return ok()
+}
+
+fn types(db: sql.Db, url: str, dir: str) -> Result[void] {
+    print("turlar")
+    clear(db, dir)?
+    let a: Option[A] = none
+    let b: Option[B] = none
+    step(db, url, dir, [model(a, "t", [])?])?
+    db.exec("insert into t(n, s, f, k, b) values(null, 'bir', ?, 5, null), (7, 'ikki', ?, 0, 'bor')", [true, false])?
+    step(db, url, dir, [model(b, "t", [migrate.size("s", 5)])?])?
+    let rows: orm.Table[B] = orm.table(db, "t")
+    for r in rows.order("id").all()? { print("  {r}") }
+    print(migrate.down(db, url, dir))
+    let old: orm.Table[A] = orm.table(db, "t")
+    for r in old.order("id").all()? { print("  {r}") }
+    // Sig'maydigan qiymat jimgina qirqilmaydi. SQLite uzunlikni tekshirmaydi.
+    old.create({"n": 1, "s": "juda uzun matn", "f": true, "k": 1, "b": "x"})?
+    let r = migrate.up(db, url, dir)
+    print(r.is_err() or db.kind() == "sqlite")
+    print(db.query("select s from t order by id desc limit 1", []))
+    return ok()
+}
+
+fn fixed(db: sql.Db, url: str, dir: str) -> Result[void] {
+    print("qaytarib bo'lmaydigan ustunlar")
+    clear(db, dir)?
+    let o: Option[Obj] = none
+    let l: Option[Less] = none
+    step(db, url, dir, [model(o, "t", [migrate.unique("code")])?])?
+    step(db, url, dir, [model(l, "t", [])?])?
+    print(migrate.down(db, url, dir), migrate.up(db, url, dir))
+    db.exec("insert into t(id) values(1)", [])?
+    print(migrate.down(db, url, dir).is_err())
+    return ok()
+}
+
+fn names(db: sql.Db, url: str, dir: str) -> Result[void] {
+    print("band nomlar")
+    clear(db, dir)?
+    let e: Option[Email] = none
+    let l: Option[Login] = none
+    let b: Option[Both] = none
+    let c: Option[Clash] = none
+    step(db, url, dir, [model(e, "t", [migrate.unique("email")])?])?
+    step(db, url, dir, [model(l, "t", [migrate.unique("login")])?])?
+    step(db, url, dir, [model(b, "t", [migrate.unique("login"), migrate.unique("email")])?, model(c, "t2", [migrate.unique("a_b,c"), migrate.unique("a,b_c")])?])?
+    db.exec("insert into t(login, email) values('a', 'b')", [])?
+    print(db.exec("insert into t(login, email) values('a', 'c')", []).is_err(), db.exec("insert into t(login, email) values('c', 'b')", []).is_err())
+    print(migrate.down(db, url, dir), migrate.down(db, url, dir), migrate.down(db, url, dir))
+    let k: Option[StrKey] = none
+    print(migrate.make(dir, [model(k, "t", [migrate.key("id")])?], "", false, quiet))
+    clear(db, dir)?
+    step(db, url, dir, [model(k, "t", [migrate.key("id")])?])?
+    let keys: orm.Table[StrKey] = orm.table(db, "t")
+    print(keys.create({"id": "kalit", "n": 1}), keys.create({"id": "kalit", "n": 1}).is_err())
+    return ok()
+}
+
+fn op(name: str) -> migrate.Op {
+    let r: Result[migrate.Op] = json.decode("\{\"op\": \"sql\", \"table\": \"{name}\"\}")
+    return r.unwrap()
+}
+
+fn raw(up: str, down: str) -> migrate.Op {
+    var o = op("")
+    o.up = some(up)
+    o.down = some(down)
+    return o
+}
+
+// `clear` ning tezi: framework jadvallari qoladi.
+fn reset(db: sql.Db) -> Result[void] {
+    for t in ["kid", "t", "raw"] { db.exec("drop table if exists {t}", [])? }
+    db.exec("delete from astra_migrations where name like '000%'", [])?
+    return ok()
+}
+
+fn save(dir: str, ops: List[migrate.Op]) -> Result[void] { return fs.write("{dir}/0002_katta.json", json.encode(migrate.File(ops: ops))) }
+
+// Har amaldan keyin jarayon o'lgandek qilinadi: amal bajarilgan, lekin `done` ga yozilmagan.
+fn crashes(db: sql.Db, url: str, dir: str) -> Result[void] {
+    print("uzilish")
+    clear(db, dir)?
+    let a: Option[A] = none
+    let b: Option[B] = none
+    let e: Option[Email] = none
+    let kid: Option[Child] = none
+    let first = [model(a, "t", [migrate.index("k")])?, model(e, "raw", [migrate.unique("email"), migrate.index("email")])?]
+    let second = [model(b, "t", [migrate.index("f")])?, model(kid, "kid", [migrate.cascade("a_id", "t")])?]
+    migrate.make(dir, first, "bir", false, quiet)?
+    migrate.make(dir, second, "katta", false, quiet)?
+    let ops = migrate.files(dir)?[1].ops
+    print(ops.len)
+    let mysql = db.kind() == "mysql"
+    let mark = "update astra_migrations set done = ?, doing = ? where name = '0002_katta'"
+    var good = 0
+    migrate.up(db, url, dir)?
+    migrate.down(db, url, dir)?
+    for k in 1..ops.len + 1 {
+        for turn in 0..2 {
+            reset(db)?
+            fs.remove("{dir}/0002_katta.json")?
+            migrate.up(db, url, dir)?
+            db.exec("insert into t(n, s, f, k, b) values(null, 'bir', ?, 5, null)", [true])?
+            save(dir, ops.slice(0, k) + [raw("xato sql", "")])?
+            assert(migrate.up(db, url, dir).is_err(), "xato kutilgan")
+            if mysql { db.exec(mark, [k - 1, 1])? }
+            save(dir, ops)?
+            // Yo davom etadi, yo orqaga qaytadi.
+            if turn == 0 { migrate.up(db, url, dir)? }
+            if turn == 0 or mysql { migrate.down(db, url, dir)? }
+            migrate.up(db, url, dir)?
+
+            // Orqaga qaytishdagi uzilish.
+            reset(db)?
+            fs.remove("{dir}/0002_katta.json")?
+            migrate.up(db, url, dir)?
+            db.exec("insert into t(n, s, f, k, b) values(null, 'bir', ?, 5, null)", [true])?
+            save(dir, ops.slice(0, k - 1) + [raw("", "xato sql")] + ops.slice(k - 1, ops.len))?
+            migrate.up(db, url, dir)?
+            assert(migrate.down(db, url, dir).is_err(), "xato kutilgan")
+            if mysql { db.exec(mark, [k + 1, -1])? }
+            save(dir, ops.slice(0, k - 1) + [raw("", "")] + ops.slice(k - 1, ops.len))?
+            if turn == 0 { migrate.up(db, url, dir)? }
+            migrate.down(db, url, dir)?
+            let rows: orm.Table[A] = orm.table(db, "t")
+            let left = rows.all()?
+            if left.len == 1 and left[0].k != 0 and left[0].f and db.query("select * from raw", [])?.len == 0 { good += 1 }
+        }
+    }
+    print(good == 2 * ops.len)
+    return ok()
+}
+
+fn together(db: sql.Db, url: str, dir: str) -> Result[void] {
+    print("parallel")
+    clear(db, dir)?
+    let a: Option[A] = none
+    let l: Option[Less] = none
+    migrate.make(dir, [model(a, "t", [])?], "", false, quiet)?
+    let out: Channel[str] = channel(8)
+    for i in 0..6 { spawn ready(db, out) }
+    for i in 0..6 { print(out.recv()) }
+    migrate.up(db, url, dir)?
+    migrate.make(dir, [model(a, "t", [])?, model(l, "t2", [])?], "", false, quiet)?
+    migrate.up(db, url, dir)?
+    // Ikkalasi ketma-ket ishlagandek: har migratsiya bir marta qaytadi.
+    for i in 0..2 { spawn back(db, url, dir, out) }
+    var all = [out.recv().unwrap(), out.recv().unwrap()]
+    print(all.sorted())
+    return ok()
+}
+
+fn ready(db: sql.Db, out: Channel[str]) { out.send("{migrate.ready(db)}") }
+
+fn back(db: sql.Db, url: str, dir: str, out: Channel[str]) { out.send("{migrate.down(db, url, dir)}") }
+
+fn run(url: str, dir: str) -> Result[void] {
+    let db = sql.open(url)?
+    types(db, url, dir)?
+    fixed(db, url, dir)?
+    names(db, url, dir)?
+    crashes(db, url, dir)?
+    together(db, url, dir)?
+    clear(db, dir)?
+    fs.remove(dir)?
+    db.close()
+    return ok()
+}
+
+fn main() -> Result[void] { return run(os.env("SQL_URL").or_else("sqlite::memory:"), "/tmp/astra-change-{os.time()}-{os.clock()}") }

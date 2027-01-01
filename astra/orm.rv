@@ -9,6 +9,8 @@ struct Table[T: Json] {
     name: str
     db: sql.Db
     _cols: str
+    // `"id":int,"title":str,`
+    _kinds: str
     _where: str
     _params: List[json.Json]
     _order: str
@@ -29,11 +31,12 @@ fn table[T: Json](db: sql.Db, name: str) -> Table[T] {
     let of: Option[T] = none
     let cols = json.names(of)
     var wrong = ""
-    if not _plain(name) { wrong = "jadval nomi noto'g'ri: {name}" } else if cols == "" { wrong = "jadval qatori struct bo'lishi kerak" }
+    if not plain(name) { wrong = "jadval nomi noto'g'ri: {name}" } else if cols == "" { wrong = "jadval qatori struct bo'lishi kerak" }
     return Table(
         name: name,
         db: db,
         _cols: cols,
+        _kinds: json.kinds(of),
         _where: "",
         _params: [],
         _order: "",
@@ -46,7 +49,7 @@ fn table[T: Json](db: sql.Db, name: str) -> Table[T] {
 fn now() -> int { return int(os.time()) }
 
 // Nom faqat harf, son va `_` dan: SQL'ga qo'shtirnoq ichida yoziladi.
-fn _plain(name: str) -> bool {
+fn plain(name: str) -> bool {
     for i in 0..name.len {
         let c = name.byte(i)
         let good = c >= 97 and c <= 122 or c >= 65 and c <= 90 or c >= 48 and c <= 57 or c == 95
@@ -68,6 +71,7 @@ fn Table[T]._bad(self, text: str) -> Table[T] {
 // ---- Shartlar ----
 
 // SQL shart, qiymatlar `?` orqali: `where("views > ? or pinned", [10])`. Ketma-ket shartlar `and` bilan bog'lanadi.
+// Bu yerda qiymat turi tekshirilmaydi.
 fn Table[T].where(self, cond: str, params: List[json.Json]) -> Table[T] {
     var t = self
     t._where = if self._where == "" { "({cond})" } else { "{self._where} and ({cond})" }
@@ -75,16 +79,48 @@ fn Table[T].where(self, cond: str, params: List[json.Json]) -> Table[T] {
     return t
 }
 
+// Maydon turi: int float bool str json. Struct'da yo'q bo'lsa, bo'sh.
+fn Table[T]._kind(self, col: str) -> str {
+    let mark = "\"{col}\":"
+    match self._kinds.find(mark) {
+        some(at) => {
+            let rest = self._kinds.slice(at + mark.len, self._kinds.len)
+            return rest.slice(0, rest.find(",").or_else(rest.len))
+        }
+        none => return ""
+    }
+}
+
+// Solishtiriladigan qiymat maydon turida bo'lishi shart: MySQL'da `matn = 0` songa o'xshamagan hamma qatorga mos keladi.
+fn Table[T]._misfit(self, col: str, values: List[json.Json]) -> str {
+    if not plain(col) { return "ustun nomi noto'g'ri: {col}" }
+    let kind = self._kind(col)
+    if kind == "" { return "struct'da `{col}` maydoni yo'q. Shartni `where` bilan yozing" }
+    for v in values {
+        let good = match v {
+            int(_) => kind == "int" or kind == "float"
+            float(_) => kind == "float"
+            bool(_) => kind == "bool"
+            str(_) => kind == "str"
+            _ => false
+        }
+        if not good { return "`{col}` maydoni `{kind}` turida, berilgan qiymat unga mos emas: {json.encode(v)}" }
+    }
+    return ""
+}
+
 // Ustun qiymatga teng. `null` bo'lsa, `is null`.
 fn Table[T].eq(self, col: str, value: json.Json) -> Table[T] {
-    if not _plain(col) { return self._bad("ustun nomi noto'g'ri: {col}") }
+    let wrong = self._misfit(col, if value.is_null() { [] } else { [value] })
+    if wrong != "" { return self._bad(wrong) }
     if value.is_null() { return self.where("{self._col(col)} is null", []) }
     return self.where("{self._col(col)} = ?", [value])
 }
 
 // Ustun qiymati ro'yxatda bor. Bo'sh ro'yxatga hech narsa mos kelmaydi.
 fn Table[T].any(self, col: str, values: List[json.Json]) -> Table[T] {
-    if not _plain(col) { return self._bad("ustun nomi noto'g'ri: {col}") }
+    let wrong = self._misfit(col, values)
+    if wrong != "" { return self._bad(wrong) }
     if values.len == 0 { return self.where("1 = 0", []) }
     // Uzunlik ikkining darajasigacha to'ldiriladi: har xil ro'yxat uchun tayyorlangan so'rovlar soni oz qoladi.
     var all = values
@@ -103,7 +139,7 @@ fn Table[T].search(self, cols: List[str], text: str) -> Table[T] {
     var conds: List[str] = []
     var params: List[json.Json] = []
     for c in cols {
-        if not _plain(c) { return self._bad("ustun nomi noto'g'ri: {c}") }
+        if not plain(c) { return self._bad("ustun nomi noto'g'ri: {c}") }
         conds.push("lower({self._col(c)}) like lower(?) escape '!'")
         params.push(like)
     }
@@ -117,7 +153,7 @@ fn Table[T].order(self, by: str) -> Table[T] {
         let p = part.trim()
         let down = p.starts_with("-")
         let col = if down { p.slice(1, p.len) } else { p }
-        if not _plain(col) { return self._bad("ustun nomi noto'g'ri: {col}") }
+        if not plain(col) { return self._bad("ustun nomi noto'g'ri: {col}") }
         parts.push(if down { "{self._col(col)} desc" } else { self._col(col) })
     }
     var t = self
@@ -174,13 +210,14 @@ fn Table[T].exists(self) -> Result[bool] {
     return ok(self.db.query("select 1 as n from \"{self.name}\"{self._filter()} limit 1", self._params)?.len > 0)
 }
 
-// Sahifalab: `number` 1 dan boshlanadi. Tartib berilmagan bo'lsa, `id` bo'yicha.
+// Sahifalab: `number` 1 dan boshlanadi. Tartib oxiriga `id` qo'shiladi: teng qatorlar sahifadan sahifaga sakramaydi.
 fn Table[T].page(self, number: int, size: int) -> Result[Page[T]] {
     if size < 1 { return err("{self.name}: sahifa hajmi kamida 1 bo'lishi kerak") }
     let total = self.count()?
     let pages = max(1, (total + size - 1) / size)
     let at = min(max(number, 1), pages)
-    let t = if self._order == "" { self.order("id") } else { self }
+    var t = self
+    if self._order == "" { t = self.order("id") } else if self._kind("id") != "" and not self._order.contains(self._col("id")) { t._order = "{self._order}, {self._col("id")}" }
     return ok(Page(items: t.skip((at - 1) * size).limit(size).all()?, total: total, page: at, pages: pages))
 }
 
@@ -192,7 +229,7 @@ fn Table[T]._data(self, data: json.Json, stamps: List[str]) -> Result[Map[str, j
         map(m) => {
             var out = m
             for k in m {
-                if not _plain(k) { return err("{self.name}: ustun nomi noto'g'ri: {k}") }
+                if not plain(k) { return err("{self.name}: ustun nomi noto'g'ri: {k}") }
             }
             for s in stamps {
                 if not out.has(s) and self._cols.contains("\"{s}\"") { out[s] = now() }
@@ -221,8 +258,30 @@ fn Table[T].create(self, data: json.Json) -> Result[T] {
         return ok(rows[0])
     }
     // MySQL'da `returning` yo'q.
-    let id = self.db.insert(q, m.values())?
-    return self.find(m.get_or("id", json.Json.null).as_int().or_else(id))
+    if self._kind("id") != "" {
+        let last = self.db.insert(q, m.values())?
+        let sent = m.get_or("id", json.Json.null)
+        // 0 yuborilsa ham MySQL raqamni o'zi tanlaydi.
+        var id = sent
+        if sent.is_null() or sent.as_int() == some(0) { id = last }
+        return self._made(self.eq("id", id))
+    }
+    // `id` siz jadval: qator yozilgan qiymatlari bo'yicha o'qiladi.
+    var back = self
+    for k, v in m {
+        if ["int", "bool", "str"].contains(self._kind(k)) { back = back.eq(k, v) }
+    }
+    return self.db.tx(fn(db: sql.Db, params: List[json.Json]) -> Result[T] {
+        db.exec(q, params)?
+        return self._made(back)
+    }, m.values())
+}
+
+fn Table[T]._made(self, at: Table[T]) -> Result[T] {
+    match at.first()? {
+        some(row) => return ok(row)
+        none => return err("{self.name}: yozilgan qatorni qayta o'qib bo'lmadi")
+    }
 }
 
 // Ko'p qatorni bitta tranzaksiyada qo'shadi va sonini qaytaradi. Hamma qatorda kalitlar bir xil bo'lishi kerak.
@@ -309,7 +368,7 @@ fn Table[T].set(self, data: json.Json) -> Result[int] {
 // Ustunga bazaning o'zida qo'shadi: parallel so'rovlarda ham hisob yo'qolmaydi.
 fn Table[T].increment(self, col: str, by: int) -> Result[int] {
     self._narrow("increment")?
-    if not _plain(col) { return err("{self.name}: ustun nomi noto'g'ri: {col}") }
+    if not plain(col) { return err("{self.name}: ustun nomi noto'g'ri: {col}") }
     return self.db.exec("update \"{self.name}\" set \"{col}\" = \"{col}\" + ?{self._filter()}", [json.Json.int(by)] + self._params)
 }
 
@@ -341,8 +400,14 @@ fn _field[T: Json](row: T, name: str) -> int {
 
 let _CHUNK = 500
 
+fn Table[T]._unlimited(self) -> Result[void] {
+    if self._limit >= 0 or self._skip > 0 { return err("{self.name}: bog'lanishlarni yuklashda `limit` va `skip` har egaga alohida emas, hammasiga birga tegishli bo'lib qoladi") }
+    return ok()
+}
+
 // Tegishli yozuvlar `id` bo'yicha: `let by = users(db).load(posts, fn(p: Post) -> int { return p.user_id })?`.
 fn Table[T].load[O](self, rows: List[O], key: fn(O) -> int) -> Result[Map[int, T]] {
+    self._unlimited()?
     var out: Map[int, T] = {}
     for part in _parts(_ids(rows, key)) {
         for x in self.any("id", part).all()? { out[_field(x, "id")] = x }
@@ -353,7 +418,7 @@ fn Table[T].load[O](self, rows: List[O], key: fn(O) -> int) -> Result[Map[int, T
 // Har bir egaga tegishli ro'yxat: `comments(db).load_many(posts, fn(p: Post) -> int { return p.id }, "post_id")?`.
 // Hech narsasi yo'q ega ham bo'sh ro'yxat bilan keladi.
 fn Table[T].load_many[O](self, rows: List[O], key: fn(O) -> int, col: str) -> Result[Map[int, List[T]]] {
-    if not self._cols.contains("\"{col}\"") { return err("{self.name}: struct'da `{col}` maydoni yo'q") }
+    self._unlimited()?
     var out: Map[int, List[T]] = {}
     for r in rows { out[key(r)] = [] }
     for part in _parts(_ids(rows, key)) {
@@ -367,8 +432,9 @@ struct Pair { a: int, b: int }
 // Ko'pga-ko'p bog'lanish oraliq jadval orqali:
 // `tags(db).load_through(posts, fn(p: Post) -> int { return p.id }, "post_tags", "post_id", "tag_id")?`.
 fn Table[T].load_through[O](self, rows: List[O], key: fn(O) -> int, pivot: str, from: str, to: str) -> Result[Map[int, List[T]]] {
+    self._unlimited()?
     for n in [pivot, from, to] {
-        if not _plain(n) { return err("{self.name}: nom noto'g'ri: {n}") }
+        if not plain(n) { return err("{self.name}: nom noto'g'ri: {n}") }
     }
     var out: Map[int, List[T]] = {}
     for r in rows { out[key(r)] = [] }
@@ -383,8 +449,18 @@ fn Table[T].load_through[O](self, rows: List[O], key: fn(O) -> int, pivot: str, 
         if not owners.has(p.b) { owners[p.b] = [] }
         owners[p.b].push(p.a)
     }
-    for part in _parts(_ids(pairs, fn(p: Pair) -> int { return p.b })) {
-        for x in self.any("id", part).all()? {
+    let ids = _ids(pairs, fn(p: Pair) -> int { return p.b })
+    var reads: List[Table[T]] = []
+    if self._order != "" and ids.len > _CHUNK {
+        // Tartib bo'laklarga bo'linmasin: bitta so'rov. Raqamlar parametr emas, chunki ularning soni chegaralangan.
+        var nums: List[str] = []
+        for i in ids { nums.push(json.encode(i)) }
+        reads.push(self.where("{self._col("id")} in ({nums.join(",")})", []))
+    } else {
+        for part in _parts(ids) { reads.push(self.any("id", part)) }
+    }
+    for t in reads {
+        for x in t.all()? {
             for id in owners[_field(x, "id")] { out[id].push(x) }
         }
     }

@@ -123,7 +123,8 @@ fn check_password(db: sql.Db, user: int, password: str) -> Result[bool] {
 // `table` dagi `col` ustuni `login` ga teng foydalanuvchini parol bilan tekshiradi, raqamini qaytaradi. Mos kelmasa, 401.
 fn attempt(db: sql.Db, table: str, col: str, login: str, password: str) -> Result[int] {
     let users: orm.Table[Id] = orm.table(db, table)
-    let id = match users.eq(col, login).first()? {
+    if not orm.plain(col) { return err("ustun nomi noto'g'ri: {col}") }
+    let id = match users.where("\"{table}\".\"{col}\" = ?", [login]).first()? {
         some(u) => u.id
         none => 0
     }

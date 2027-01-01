@@ -1,0 +1,42 @@
+turlar
+ok(["0001_create_t"])
+  ? t.n turi int dan str ga o'zgaradi, bor qiymatlar mos kelmasligi mumkin. Davom etilsinmi?
+  ? t.s ko'pi bilan 5 belgili bo'ladi, undan uzun qiymat bo'lsa migratsiya xato beradi. Davom etilsinmi?
+  ? t.f turi bool dan int ga o'zgaradi, bor qiymatlar mos kelmasligi mumkin. Davom etilsinmi?
+  ? t.k turi int dan bool ga o'zgaradi, bor qiymatlar mos kelmasligi mumkin. Davom etilsinmi?
+ok(["0002_change_t"])
+  B(id: 1, n: "", s: "bir", f: 1, k: true, b: "")
+  B(id: 2, n: "7", s: "ikki", f: 0, k: false, b: "bor")
+ok(["0002_change_t"])
+  A(id: 1, n: none, s: "bir", f: true, k: 1, b: some(""))
+  A(id: 2, n: some(7), s: "ikki", f: false, k: 0, b: some("bor"))
+true
+ok([{"s":"juda uzun matn"}])
+qaytarib bo'lmaydigan ustunlar
+ok(["0001_create_t"])
+  ? t.code ustuni ma'lumoti bilan o'chirilsinmi? Jadvalda qatorlar bo'lsa, `rollback` uni qaytara olmaydi.
+  ? t.home ustuni ma'lumoti bilan o'chirilsinmi? Jadvalda qatorlar bo'lsa, `rollback` uni qaytara olmaydi.
+ok(["0002_unindex_t"])
+ok(["0002_unindex_t"]) ok(["0002_unindex_t"])
+true
+band nomlar
+ok(["0001_create_t"])
+  ? t.email ustunining nomi login ga o'zgardimi?
+ok(["0002_rename_t"])
+ok(["0003_create_t2"])
+true true
+ok(["0003_create_t2"]) ok(["0002_rename_t"]) ok(["0001_create_t"])
+err(Error(message: "t.id: kalit turini avtomatik o'zgartirib bo'lmaydi, `sql` amalini qo'lda yozing"))
+ok(["0001_create_t"])
+ok(StrKey(id: "kalit", n: 1)) true
+uzilish
+9
+true
+parallel
+some("ok(false)")
+some("ok(false)")
+some("ok(false)")
+some("ok(false)")
+some("ok(false)")
+some("ok(false)")
+["ok([\"0001_create_t\"])", "ok([\"0002_create_t2\"])"]

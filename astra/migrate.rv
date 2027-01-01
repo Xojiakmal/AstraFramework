@@ -209,9 +209,20 @@ fn schema(table: str, fields: List[json.Field], rules: List[Rule]) -> Result[Sch
         s.key = ["id"]
     }
     for k in s.key {
-        if s.columns[_column_at(s, k)?].null { return err("{table}.{k}: kalit ustuni `Option` bo'lmaydi") }
+        let c = s.columns[_column_at(s, k)?]
+        if c.null { return err("{table}.{k}: kalit ustuni `Option` bo'lmaydi") }
+        if not ["int", "float", "bool", "str"].contains(c.type) { return err("{table}.{k}: bu turdagi ustun kalit bo'la olmaydi") }
     }
     return ok(s)
+}
+
+// Raqamni baza o'zi beradi: yagona kalit `id: int`.
+fn _auto(s: Schema) -> bool {
+    if s.key != ["id"] { return false }
+    for c in s.columns {
+        if c.name == "id" { return c.type == "int" }
+    }
+    return false
 }
 
 fn _column_at(s: Schema, name: str) -> Result[int] {
@@ -443,6 +454,12 @@ fn _zero(table: str, c: Column) -> Result[str] {
     }
 }
 
+// Bor qatorlarga qo'yiladigan qiymat. Jadval bo'sh bo'lsa, u kerak emas: `null`.
+fn _fill(db: sql.Db, table: str, c: Column) -> Result[str] {
+    if c.zero.is_none() and db.query("select 1 as n from \"{table}\" limit 1", [])?.len == 0 { return ok("null") }
+    return _zero(table, c)
+}
+
 fn _ref_sql(r: Ref) -> str {
     let gone = match r.gone {
         "cascade" => " on delete cascade"
@@ -454,7 +471,7 @@ fn _ref_sql(r: Ref) -> str {
 
 fn _create_sql(kind: str, s: Schema, name: str) -> str {
     var lines: List[str] = []
-    let auto = s.key == ["id"]
+    let auto = _auto(s)
     for c in s.columns {
         if auto and c.name == "id" {
             lines.push(match kind {
@@ -499,9 +516,10 @@ fn _rebuild(db: sql.Db, from: Schema, to: Schema) -> Result[List[str]] {
         match _column_at(from, c.name) {
             ok(i) => {
                 let old = from.columns[i]
-                values.push(if old.null and not c.null { "coalesce(\"{c.name}\", {_zero(to.name, c)?})" } else { "\"{c.name}\"" })
+                let value = _lite_cast(old, c)
+                values.push(if old.null and not c.null { "coalesce({value}, {_fill(db, from.name, c)?})" } else { value })
             }
-            err(_) => values.push(if c.null { "null" } else { _zero(to.name, c)? })
+            err(_) => values.push(if c.null { "null" } else { _fill(db, from.name, c)? })
         }
     }
     let tmp = "astra_new_{to.name}"
@@ -509,7 +527,7 @@ fn _rebuild(db: sql.Db, from: Schema, to: Schema) -> Result[List[str]] {
         _create_sql("sqlite", to, tmp),
         "insert into \"{tmp}\" ({_q(cols)}) select {values.join(", ")} from \"{from.name}\""
     ]
-    if to.key == ["id"] {
+    if _auto(to) {
         // O'chirilgan qatorlarning raqami qayta berilmaydi.
         out.push("delete from sqlite_sequence where name = '{tmp}'")
         out.push("insert into sqlite_sequence(name, seq) select '{tmp}', seq from sqlite_sequence where name = '{from.name}'")
@@ -518,6 +536,44 @@ fn _rebuild(db: sql.Db, from: Schema, to: Schema) -> Result[List[str]] {
     out.push("alter table \"{tmp}\" rename to \"{to.name}\"")
     for i in to.indexes { out.push(_index_sql(to.name, i)) }
     return ok(out)
+}
+
+// Bo'sh matn raqam ham, `true` ham emas: `null` bo'la oladigan ustunda u `null`.
+fn _blank(old: Column, c: Column) -> bool { return c.null and ["str", "text"].contains(old.type) and not ["str", "text"].contains(c.type) }
+
+fn _lite_cast(old: Column, c: Column) -> str {
+    let col = "\"{c.name}\""
+    if c.type == "bool" and ["int", "float"].contains(old.type) { return "({col} <> 0)" }
+    if c.type == "int" and old.type == "float" { return "cast(round({col}) as integer)" }
+    if _blank(old, c) { return "nullif({col}, '')" }
+    return col
+}
+
+// SQLite ustun turini majburlamaydi: o'girib bo'lmagan qiymat keyin o'qishda emas, shu yerda xato beradi.
+fn _lite_check(db: sql.Db, op: Op) -> Result[void] {
+    let c = _need(op.column, op)?
+    if c.type == "str" or c.type == "text" { return ok() }
+    let bad = match c.type {
+        "int" => "typeof(\"{c.name}\") <> 'integer'"
+        "bool" => "typeof(\"{c.name}\") <> 'integer'"
+        "float" => "typeof(\"{c.name}\") not in ('integer', 'real')"
+        _ => "not json_valid(\"{c.name}\")"
+    }
+    let rows = db.query("select cast(\"{c.name}\" as text) as v from \"{op.table}\" where \"{c.name}\" is not null and {bad} limit 1", [])?
+    if rows.len > 0 { return err("`{rows[0].get("v").as_str().or_else("")}` qiymatini `{c.type}` ga o'girib bo'lmaydi") }
+    return ok()
+}
+
+// PostgreSQL'da eski qiymatni yangi turga o'tkazish. Matn doim uzunligi cheklanmagan `text` ga o'tadi:
+// `varchar(n)` ga ochiq o'tkazish ortiqchasini jimgina qirqadi, ustunga yozish esa xato beradi.
+fn _cast(old: Column, c: Column) -> str {
+    let col = "\"{c.name}\""
+    let number = ["int", "float"]
+    if c.type == "str" or c.type == "text" { return "{col}::text" }
+    if number.contains(old.type) and c.type == "bool" { return "({col} <> 0)" }
+    if old.type == "bool" and number.contains(c.type) { return "{col}::int" }
+    if _blank(old, c) { return "nullif({col}, '')::{_type("postgres", c)}" }
+    return "{col}::{_type("postgres", c)}"
 }
 
 // Bitta amalning SQL'i. `from` va `to`: jadvalning amaldan oldingi va keyingi ko'rinishi.
@@ -539,24 +595,41 @@ fn _sql(db: sql.Db, op: Op, from: Option[Schema], to: Option[Schema]) -> Result[
         "add" => {
             let c = _need(op.column, op)?
             if c.null { return ok(["{alter} add column \"{c.name}\" {_type(kind, c)}"]) }
-            let z = _zero(op.table, c)?
-            return ok(["{alter} add column \"{c.name}\" {_type(kind, c)} not null default {if kind == "mysql" { "({z})" } else { z }}"])
+            let z = _fill(db, op.table, c)?
+            let base = "{alter} add column \"{c.name}\" {_type(kind, c)} not null"
+            if z == "null" { return ok([base]) }
+            return ok(["{base} default {if kind == "mysql" { "({z})" } else { z }}"])
         }
         "change" => {
             let c = _need(op.column, op)?
             let old = _need(op.old, op)?
             var out: List[str] = []
-            if old.null and not c.null { out.push("update \"{op.table}\" set \"{c.name}\" = {_zero(op.table, old)?} where \"{c.name}\" is null") }
+            let fill = if old.null and not c.null { _fill(db, op.table, c)? } else { "null" }
             if kind == "mysql" {
-                out.push("{alter} modify column \"{c.name}\" {_type(kind, c)}{if c.null { "" } else { " not null" }}")
+                // Har gapni takrorlash xavfsiz: uzilib qolsa, boshidan bajariladi.
+                let set = "{alter} modify column \"{c.name}\" {_type(kind, c)}"
+                if c.type == "bool" and ["int", "float"].contains(old.type) { out.push("update \"{op.table}\" set \"{c.name}\" = (\"{c.name}\" <> 0)") }
+                if _blank(old, c) {
+                    if not old.null { out.push("{alter} modify column \"{c.name}\" {_type(kind, old)}") }
+                    out.push("update \"{op.table}\" set \"{c.name}\" = null where \"{c.name}\" = ''")
+                }
+                if fill != "null" {
+                    if old.type != c.type { out.push(set) }
+                    out.push("update \"{op.table}\" set \"{c.name}\" = {fill} where \"{c.name}\" is null")
+                }
+                out.push("{set}{if c.null { "" } else { " not null" }}")
             } else {
                 let col = "alter column \"{c.name}\""
-                let t = _type(kind, c)
-                out.push("{alter} {col} drop default, {col} type {t} using \"{c.name}\"::{t}, {col} {if c.null { "drop" } else { "set" }} not null")
+                var value = _cast(old, c)
+                if fill != "null" { value = "coalesce({value}, {fill})" }
+                out.push("{alter} {col} drop default, {col} type {_type(kind, c)} using {value}, {col} {if c.null { "drop" } else { "set" }} not null")
             }
             return ok(out)
         }
-        "sql" => return ok([_need(op.up, op)?])
+        "sql" => {
+            let q = _need(op.up, op)?
+            return ok(if q.trim() == "" { [] } else { [q] })
+        }
         _ => return err("noma'lum amal: {op.op}")
     }
 }
@@ -678,7 +751,7 @@ fn diff(old: Map[str, Schema], new: List[Schema], ask: fn(str) -> Option[bool]) 
     for s in new {
         for r in s.refs {
             if not wanted.has(r.table) { return err("{s.name}.{r.column}: {r.table} jadvali ro'yxatdan o'tmagan") }
-            if wanted[r.table].key != ["id"] { return err("{s.name}.{r.column}: {r.table} jadvalida `id` yo'q") }
+            if not _auto(wanted[r.table]) { return err("{s.name}.{r.column}: {r.table} jadvalida kalit `id: int` emas") }
         }
     }
     // Nomi o'zgargan jadval: ustunlari bir xil.
@@ -725,12 +798,46 @@ fn diff(old: Map[str, Schema], new: List[Schema], ask: fn(str) -> Option[bool]) 
             s.refs = now
         }
         fresh.remove(max(pick, 0))
+        var busy = at
+        busy[s.name] = s
+        busy[s.name].indexes = []
+        busy[s.name].refs = []
+        for k, i in s.indexes {
+            s.indexes[k].name = _free(busy, i.name)
+            busy[s.name].indexes.push(s.indexes[k])
+        }
+        for k, r in s.refs {
+            s.refs[k].name = _free(busy, r.name)
+            busy[s.name].refs.push(s.refs[k])
+        }
         for op in _create(s) { _push(&ops, &at, op)? }
     }
-    for op in late { _push(&ops, &at, op)? }
+    for x in late {
+        var op = x
+        var r = _need(x.ref, x)?
+        r.name = _free(at, r.name)
+        op.ref = some(r)
+        _push(&ops, &at, op)?
+    }
     for s in new { _table_diff(&ops, &at, s, ask)? }
     _drops(&ops, &at, wanted, ask)?
     return ok(ops)
+}
+
+// Nom o'zgargan ustun va jadvallar eski indeks nomini olib yuradi: yangi nom ular bilan to'qnashmasligi kerak.
+fn _free(at: Map[str, Schema], name: str) -> str {
+    var used: Map[str, bool] = {}
+    for _, s in at {
+        for i in s.indexes { used[i.name.lower()] = true }
+        for r in s.refs { used[r.name.lower()] = true }
+    }
+    var out = name
+    var n = 2
+    while used.has(out.lower()) {
+        out = "{name}_{n}"
+        n += 1
+    }
+    return out
 }
 
 fn _push(inout ops: List[Op], inout at: Map[str, Schema], op: Op) -> Result[void] {
@@ -755,11 +862,19 @@ fn _table_diff(inout ops: List[Op], inout at: Map[str, Schema], s: Schema, ask: 
         }
     }
     if at[t].key != s.key { return err("{t}: asosiy kalitni avtomatik o'zgartirib bo'lmaydi, `sql` amalini qo'lda yozing") }
+    for k in s.key {
+        if at[t].columns[_column_at(at[t], k)?].type != s.columns[_column_at(s, k)?].type { return err("{t}.{k}: kalit turini avtomatik o'zgartirib bo'lmaydi, `sql` amalini qo'lda yozing") }
+    }
     for r in at[t].refs {
         if _has_ref(s.refs, r) { continue }
         var op = _op("unref", t)
         op.ref = some(r)
         _push(&ops, &at, op)?
+    }
+    // Qatorlar bo'lsa, qayta qo'shib bo'lmaydigan ustunlar: hammasiga bitta qiymat yozib bo'lmaydi.
+    var final: List[str] = []
+    for i in at[t].indexes {
+        if i.unique { final = final + i.columns }
     }
     for i in at[t].indexes {
         if _has_index(s.indexes, i) { continue }
@@ -769,7 +884,8 @@ fn _table_diff(inout ops: List[Op], inout at: Map[str, Schema], s: Schema, ask: 
     }
     for o in at[t].columns {
         if _column_at(s, o.name).is_ok() { continue }
-        if not _sure(ask, "{t}.{o.name} ustuni ma'lumoti bilan o'chirilsinmi?")? { return err("bekor qilindi: {t}.{o.name} struct'da yo'q, lekin bazada bor") }
+        let warn = if not o.null and (o.zero.is_none() or final.contains(o.name)) { " Jadvalda qatorlar bo'lsa, `rollback` uni qaytara olmaydi." } else { "" }
+        if not _sure(ask, "{t}.{o.name} ustuni ma'lumoti bilan o'chirilsinmi?{warn}")? { return err("bekor qilindi: {t}.{o.name} struct'da yo'q, lekin bazada bor") }
         var op = _op("remove", t)
         op.old = some(o)
         _push(&ops, &at, op)?
@@ -789,6 +905,10 @@ fn _table_diff(inout ops: List[Op], inout at: Map[str, Schema], s: Schema, ask: 
                 if o.type != c.type and not (o.type == "str" and c.type == "text") {
                     if not _sure(ask, "{t}.{c.name} turi {o.type} dan {c.type} ga o'zgaradi, bor qiymatlar mos kelmasligi mumkin. Davom etilsinmi?")? { return err("bekor qilindi: {t}.{c.name}") }
                 }
+                // MySQL'da chegarasiz `str` ham 255 belgi, boshqa bazalarda cheklanmagan.
+                if o.type == "str" and c.type == "str" and c.size > 0 and (o.size == 0 or o.size > c.size) {
+                    if not _sure(ask, "{t}.{c.name} ko'pi bilan {c.size} belgili bo'ladi, undan uzun qiymat bo'lsa migratsiya xato beradi. Davom etilsinmi?")? { return err("bekor qilindi: {t}.{c.name}") }
+                }
                 var op = _op("change", t)
                 op.column = some(c)
                 op.old = some(o)
@@ -799,13 +919,17 @@ fn _table_diff(inout ops: List[Op], inout at: Map[str, Schema], s: Schema, ask: 
     for i in s.indexes {
         if _has_index(at[t].indexes, i) { continue }
         var op = _op("index", t)
-        op.index = some(i)
+        var x = i
+        x.name = _free(at, i.name)
+        op.index = some(x)
         _push(&ops, &at, op)?
     }
     for r in s.refs {
         if _has_ref(at[t].refs, r) { continue }
         var op = _op("ref", t)
-        op.ref = some(r)
+        var x = r
+        x.name = _free(at, r.name)
+        op.ref = some(x)
         _push(&ops, &at, op)?
     }
     return ok()
@@ -936,13 +1060,18 @@ struct Row {
     // Bajarilgan amallar soni. MySQL'da jadval gaplari tranzaksiyaga kirmaydi: uzilgan joyidan davom etiladi.
     done: int
     finished: bool
+    // Ish ketayotgan yo'nalish: 1 oldinga, -1 orqaga, 0 to'xtagan. Faqat MySQL uchun: jarayon gap bilan
+    // `done` orasida o'lgan bo'lsa, navbatdagi amal bajarilgan-bajarilmagani bazadan tekshiriladi.
+    doing: int
 }
 
-fn _rows(db: sql.Db) -> Result[List[Row]] { return db.select("select name, batch, done, finished from astra_migrations order by batch, name", []) }
+fn _rows(db: sql.Db) -> Result[List[Row]] { return db.select("select name, batch, done, finished, doing from astra_migrations order by batch, name", []) }
 
 fn _prepare(db: sql.Db) -> Result[void] {
     let end = if db.kind() == "mysql" { " character set utf8mb4 collate utf8mb4_bin" } else { "" }
-    db.exec("create table if not exists astra_migrations(name varchar(190) not null primary key, batch bigint not null, done bigint not null, finished boolean not null, at bigint not null){end}", [])?
+    let q = "create table if not exists astra_migrations(name varchar(190) not null primary key, batch bigint not null, done bigint not null, finished boolean not null, doing bigint not null, at bigint not null){end}"
+    // PostgreSQL'da bir vaqtda yaratayotganlardan biri `if not exists` ga qaramay xato oladi: ikkinchi urinishda jadval bor.
+    if db.exec(q, []).is_err() { db.exec(q, [])? }
     return ok()
 }
 
@@ -974,26 +1103,79 @@ fn _with_lock[R](d: sql.Db, f: fn(sql.Db) -> Result[R]) -> Result[R] {
     return r
 }
 
-// `ops` ni bajaradi. MySQL'da har amaldan keyin `done` yoziladi.
-fn _run_ops(db: sql.Db, inout at: Map[str, Schema], m: str, steps: List[Step], skip: int) -> Result[void] {
+// `steps` ni bajaradi. MySQL'da har amaldan keyin `done` yoziladi.
+fn _run_ops(db: sql.Db, inout at: Map[str, Schema], m: str, steps: List[Step], skip: int, way: int) -> Result[void] {
+    let mysql = db.kind() == "mysql"
+    if mysql { db.exec("update astra_migrations set finished = ?, doing = ? where name = ?", [false, way, m])? }
     for i, step in steps {
         let op = step.op
         let from = at.get(op.table)
         _apply(&at, op)?
         if i < skip { continue }
-        for q in _sql(db, op, from, at.get(op.table))? {
-            match db.exec(q, []) {
-                ok(_) => {}
-                err(e) => return err("{m}: {describe(op)}: {e.message}")
+        match _run_op(db, op, from, at.get(op.table)) {
+            ok() => {}
+            err(e) => {
+                // Gap bajarilmagani aniq: keyingi safar tekshirish kerak emas.
+                if mysql { let _ = db.exec("update astra_migrations set doing = 0 where name = ?", [m]) }
+                return err("{m}: {describe(op)}: {e.message}")
             }
         }
-        if db.kind() == "mysql" { db.exec("update astra_migrations set done = ? where name = ?", [step.done, m])? }
+        if mysql { db.exec("update astra_migrations set done = ? where name = ?", [step.done, m])? }
     }
     if db.kind() == "sqlite" {
         let bad = db.query("select \"table\" as t, parent as p from pragma_foreign_key_check limit 1", [])?
         if bad.len > 0 { return err("{m}: {bad[0].get("t").as_str().or_else("")} jadvalida {bad[0].get("p").as_str().or_else("")} da yo'q qatorga bog'langan yozuv bor") }
     }
     return ok()
+}
+
+fn _run_op(db: sql.Db, op: Op, from: Option[Schema], to: Option[Schema]) -> Result[void] {
+    for q in _sql(db, op, from, to)? { db.exec(q, [])? }
+    if op.op == "change" and db.kind() == "sqlite" { _lite_check(db, op)? }
+    return ok()
+}
+
+fn _there(db: sql.Db, what: str, params: List[json.Json]) -> Result[bool] {
+    return ok(db.query("select 1 as n from information_schema.{what} limit 1", params)?.len > 0)
+}
+
+// MySQL: amalning natijasi bazada bormi. `change` va `sql` ni bilib bo'lmaydi, ular qayta bajariladi.
+fn _applied(db: sql.Db, op: Op) -> Result[bool] {
+    let table = "tables where table_schema = database() and table_name = ?"
+    let column = "columns where table_schema = database() and table_name = ? and column_name = ?"
+    let index = "statistics where table_schema = database() and table_name = ? and index_name = ?"
+    let ref = "table_constraints where table_schema = database() and table_name = ? and constraint_name = ?"
+    let t = op.table
+    match op.op {
+        "create" => return _there(db, table, [t])
+        "drop" => return ok(not _there(db, table, [t])?)
+        "rename_table" => return ok(_there(db, table, [_need(op.to, op)?])? and not _there(db, table, [t])?)
+        "add" => return _there(db, column, [t, _need(op.column, op)?.name])
+        "remove" => return ok(not _there(db, column, [t, _need(op.old, op)?.name])?)
+        "rename" => return ok(_there(db, column, [t, _need(op.to, op)?])? and not _there(db, column, [t, _need(op.name, op)?])?)
+        "index" => return _there(db, index, [t, _need(op.index, op)?.name])
+        "unindex" => return ok(not _there(db, index, [t, _need(op.index, op)?.name])?)
+        "ref" => return _there(db, ref, [t, _need(op.ref, op)?.name])
+        "unref" => return ok(not _there(db, ref, [t, _need(op.ref, op)?.name])?)
+        _ => return ok(false)
+    }
+}
+
+// MySQL: yarmida qolgan migratsiyaning haqiqatan bajarilgan amallari soni.
+fn _settle(db: sql.Db, r: Row, ops: List[Op]) -> Result[int] {
+    if db.kind() != "mysql" or r.finished { return ok(r.done) }
+    if r.done > ops.len { return err("{r.name}: fayl yarmida qolgan migratsiyadan keyin qisqargan") }
+    if r.doing == 1 and r.done < ops.len {
+        if _applied(db, ops[r.done])? { return ok(r.done + 1) }
+    }
+    // O'chirilgan jadvalni `rollback` qaytarayotganda uzilgan bo'lishi mumkin: chala jadval bo'sh, yangidan boshlanadi.
+    // Yuqoridagi tekshiruvdan keyin turadi: shu nomni boshqa jadval olgan bo'lsa, unga tegilmaydi.
+    if r.done > 0 and ops[r.done - 1].op == "drop" { db.exec("drop table if exists \"{ops[r.done - 1].table}\"", [])? }
+    if r.doing == -1 and r.done > 0 and ops[r.done - 1].op != "drop" {
+        let next = _reverse(ops.slice(0, r.done))?[0]
+        if _applied(db, next.op)? { return ok(next.done) }
+    }
+    return ok(r.done)
 }
 
 fn _find(rows: List[Row], name: str) -> Option[Row] {
@@ -1005,20 +1187,18 @@ fn _find(rows: List[Row], name: str) -> Option[Row] {
 
 fn _one(db: sql.Db, at: Map[str, Schema], m: Migration, batch: int) -> Result[bool] {
     var s = at
-    let old = _find(_rows(db)?, m.name)
-    let done = match old {
-        some(r) => r.done
-        none => 0
-    }
-    match old {
+    var done = 0
+    match _find(_rows(db)?, m.name) {
         some(r) => {
             // Qulf kutilayotganda boshqa jarayon bajarib bo'lgan.
             if r.finished { return ok(false) }
+            done = _settle(db, r, m.ops)?
+            db.exec("update astra_migrations set batch = ?, done = ? where name = ?", [batch, done, m.name])?
         }
-        none => { db.exec("insert into astra_migrations(name, batch, done, finished, at) values(?, ?, 0, ?, ?)", [m.name, batch, false, int(os.time())])? }
+        none => { db.exec("insert into astra_migrations(name, batch, done, finished, doing, at) values(?, ?, 0, ?, 0, ?)", [m.name, batch, false, int(os.time())])? }
     }
-    _run_ops(db, &s, m.name, _forward(m.ops), done)?
-    db.exec("update astra_migrations set finished = ?, done = ? where name = ?", [true, m.ops.len, m.name])?
+    _run_ops(db, &s, m.name, _forward(m.ops), done, 1)?
+    db.exec("update astra_migrations set finished = ?, done = ?, doing = 0 where name = ?", [true, m.ops.len, m.name])?
     return ok(true)
 }
 
@@ -1068,47 +1248,41 @@ fn down(db: sql.Db, url: str, dir: str) -> Result[List[str]] {
     let all = files(dir)?
     return _locked(db, url, fn(d: sql.Db) -> Result[List[str]] {
         _prepare(d)?
-        let rows = _rows(d)?
-        var batch = 0
-        for r in rows { batch = max(batch, r.batch) }
-        var out: List[str] = []
-        if batch == 0 { return ok(out) }
-        var names: List[str] = []
-        for m in all { names.push(m.name) }
-        for r in rows {
-            if r.batch != batch { continue }
-            if not names.contains(r.name) { return err("{r.name} fayli {dir} papkasida yo'q") }
-        }
-        for i in 0..all.len {
-            let m = all[all.len - 1 - i]
-            let row = _find(rows, m.name).or_else(Row(name: m.name, batch: 0, done: 0, finished: false))
-            if row.batch != batch { continue }
-            var at: Map[str, Schema] = {}
-            for x in all {
-                let r = _find(rows, x.name)
-                if x.name != m.name and r.is_some() and not out.contains(x.name) { _replay(&at, x)? }
-            }
-            // Chala qolgani (faqat MySQL): bajarilgan amallarigina qaytariladi.
-            let ops = m.ops.slice(0, if row.finished { m.ops.len } else { row.done })
-            _replay(&at, Migration(name: m.name, ops: ops))?
-            let back = _reverse(ops)?
-            if d.kind() == "mysql" {
-                d.exec("update astra_migrations set finished = ? where name = ?", [false, m.name])?
-                _down_one(d, at, m.name, back)?
-            } else {
-                d.tx(fn(x: sql.Db, n: str) -> Result[bool] { return _down_one(x, at, n, back) }, m.name)?
-            }
-            out.push(m.name)
-        }
-        return ok(out)
+        if d.kind() == "mysql" { return _down(d, dir, all) }
+        // Ro'yxat ham tranzaksiya ichida o'qiladi: bir vaqtdagi ikki `rollback` bitta migratsiyani ikki marta qaytarmaydi.
+        return d.tx(fn(x: sql.Db, all: List[Migration]) -> Result[List[str]] { return _down(x, dir, all) }, all)
     })
 }
 
-fn _down_one(db: sql.Db, at: Map[str, Schema], name: str, steps: List[Step]) -> Result[bool] {
-    var s = at
-    _run_ops(db, &s, name, steps, 0)?
-    db.exec("delete from astra_migrations where name = ?", [name])?
-    return ok(true)
+fn _down(d: sql.Db, dir: str, all: List[Migration]) -> Result[List[str]] {
+    let rows = _rows(d)?
+    var batch = 0
+    for r in rows { batch = max(batch, r.batch) }
+    var out: List[str] = []
+    if batch == 0 { return ok(out) }
+    var names: List[str] = []
+    for m in all { names.push(m.name) }
+    for r in rows {
+        if r.batch == batch and not names.contains(r.name) { return err("{r.name} fayli {dir} papkasida yo'q") }
+    }
+    for i in 0..all.len {
+        let m = all[all.len - 1 - i]
+        let row = _find(rows, m.name).or_else(Row(name: m.name, batch: 0, done: 0, finished: false, doing: 0))
+        if row.batch != batch { continue }
+        var at: Map[str, Schema] = {}
+        for x in all {
+            if x.name != m.name and _find(rows, x.name).is_some() and not out.contains(x.name) { _replay(&at, x)? }
+        }
+        // Chala qolgani (faqat MySQL): bajarilgan amallarigina qaytariladi.
+        let ops = m.ops.slice(0, if row.finished { m.ops.len } else { _settle(d, row, m.ops)? })
+        _replay(&at, Migration(name: m.name, ops: ops))?
+        let back = _reverse(ops)?
+        d.exec("update astra_migrations set done = ? where name = ?", [ops.len, m.name])?
+        _run_ops(d, &at, m.name, back, 0, -1)?
+        d.exec("delete from astra_migrations where name = ?", [m.name])?
+        out.push(m.name)
+    }
+    return ok(out)
 }
 
 struct Status {
